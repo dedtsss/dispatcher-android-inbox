@@ -135,3 +135,10 @@ dependencies {
 kapt {
     arguments { arg("room.schemaLocation", "$projectDir/schemas") }
 }
+
+// Debug и Release экспортируют одну Room-схему; сериализуем запись общего файла v5.
+tasks.configureEach {
+    if (name == "kaptDebugKotlin") {
+        mustRunAfter("kaptReleaseKotlin")
+    }
+}
