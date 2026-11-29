@@ -5,6 +5,7 @@ plugins {
     id("org.jetbrains.kotlin.android")
     id("org.jetbrains.kotlin.kapt")
     id("org.jetbrains.kotlin.plugin.compose")
+    id("androidx.room")
 }
 
 val signingStoreFile = providers.environmentVariable("DISPATCHER_SIGNING_STORE_FILE").orNull
@@ -86,6 +87,12 @@ android {
         buildConfig = true
     }
 
+    room {
+        // У вариантов отдельные выходы: параллельный KAPT больше не пишет в один JSON.
+        schemaDirectory("debug", "$projectDir/schemas/debug")
+        schemaDirectory("release", "$projectDir/schemas/release")
+    }
+
     packaging {
         resources.excludes += "/META-INF/{AL2.0,LGPL2.1}"
     }
@@ -130,15 +137,4 @@ dependencies {
     testImplementation("com.squareup.okhttp3:mockwebserver:4.12.0")
     testImplementation("junit:junit:4.13.2")
     testImplementation("org.jetbrains.kotlinx:kotlinx-coroutines-test:1.10.2")
-}
-
-kapt {
-    arguments { arg("room.schemaLocation", "$projectDir/schemas") }
-}
-
-// Debug и Release экспортируют одну Room-схему; сериализуем запись общего файла v5.
-tasks.configureEach {
-    if (name == "kaptDebugKotlin") {
-        mustRunAfter("kaptReleaseKotlin")
-    }
 }

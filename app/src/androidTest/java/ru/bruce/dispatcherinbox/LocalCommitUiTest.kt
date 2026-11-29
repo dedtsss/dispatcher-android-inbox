@@ -136,10 +136,11 @@ class LocalCommitUiTest {
             device.pressBack()
             assertTrue(device.wait(Until.hasObject(By.desc("Начать запись")), 10000))
             proof("main")
-            device.findObject(By.desc("Добавить текст")).click()
-            assertTrue("Поле текста не появилось на главном экране", device.wait(Until.hasObject(By.desc("Поле текста")), 5000))
-            val input = device.findObject(By.desc("Поле текста"))
-            input.click()
+            // В Compose semantics TextField description не всегда доступен UIAutomator
+            // как отдельный узел; выбираем видимую кнопку и ждём реальный focused EditText.
+            device.findObject(By.text("Текст")).click()
+            val input = checkNotNull(device.wait(Until.findObject(
+                By.pkg(context.packageName).clazz("android.widget.EditText").focused(true).enabled(true)), 10000))
             val marker = "main-stays-${System.nanoTime()}"
             input.text = marker
             device.pressBack()

@@ -79,6 +79,8 @@ jobs:
           DISPATCHER_UNSIGNED_RELEASE: "true"
           UPDATE_MANIFEST_URL: ${{ vars.UPDATE_MANIFEST_URL }}
         run: ./gradlew testReleaseUnitTest lintRelease assembleRelease assembleDebug assembleDebugAndroidTest "-PupdateManifestUrl=$UPDATE_MANIFEST_URL" --stacktrace
+      - name: Проверить экспорт схем Room для обоих вариантов
+        run: python3 scripts/ci/verify_room_schemas.py
       - name: Подписать точный unsigned APK постоянным ключом для Android QA
         env:
           SIGNING_STORE_PASSWORD: ${{ secrets.DISPATCHER_SIGNING_STORE_PASSWORD }}
@@ -233,7 +235,10 @@ jobs:
         run: |
           mkdir -p visual-proof
           cp -r visual/. visual-proof/ 2>/dev/null || true
-          for path in evidence/lifecycle-*.png evidence/lifecycle-*.txt evidence/reboot-*.txt evidence/meter-*.png evidence/meter-*.txt instrumentation.txt restart.txt reboot-seed.txt reboot-verify.txt reboot-jobs.txt sync-reliability.txt installed-package.txt release/source-head.txt release/certificate.txt release/package.txt app/schemas/ru.bruce.dispatcherinbox.data.InboxDatabase/5.json upgrade-evidence/*-verify.txt upgrade-evidence/*-before-upgrade.txt upgrade-evidence/v2-debug-writer-*.txt; do
+          for variant in debug release; do
+            cp "app/schemas/$variant/ru.bruce.dispatcherinbox.data.InboxDatabase/5.json" "visual-proof/room-schema-$variant-5.json"
+          done
+          for path in evidence/lifecycle-*.png evidence/lifecycle-*.txt evidence/reboot-*.txt evidence/meter-*.png evidence/meter-*.txt instrumentation.txt restart.txt reboot-seed.txt reboot-verify.txt reboot-jobs.txt sync-reliability.txt installed-package.txt release/source-head.txt release/certificate.txt release/package.txt upgrade-evidence/*-verify.txt upgrade-evidence/*-before-upgrade.txt upgrade-evidence/v2-debug-writer-*.txt; do
             [ ! -f "$path" ] || cp "$path" visual-proof/
           done
           python3 - <<'PYTHON'

@@ -25,8 +25,13 @@ class WorkRebootRecoveryTest {
 
     private fun awaitOffline() {
         val device = UiDevice.getInstance(InstrumentationRegistry.getInstrumentation())
+        // На AVD могут быть доступны не только Wi-Fi и мобильные данные.
+        // Включаем режим полёта, затем явно выключаем радиоинтерфейсы.
+        device.executeShellCommand("settings put global airplane_mode_on 1 && am broadcast -a android.intent.action.AIRPLANE_MODE --ez state true")
         device.executeShellCommand("svc wifi disable")
         device.executeShellCommand("svc data disable")
+        assertEquals("Режим полёта не включён", 1,
+            android.provider.Settings.Global.getInt(context.contentResolver, android.provider.Settings.Global.AIRPLANE_MODE_ON, 0))
         val connectivity = context.getSystemService(android.net.ConnectivityManager::class.java)
         val deadline = SystemClock.elapsedRealtime() + 30_000
         while (connectivity.activeNetwork != null && SystemClock.elapsedRealtime() < deadline) {
@@ -65,6 +70,8 @@ class WorkRebootRecoveryTest {
         val workId = UUID.fromString(checkNotNull(prefs.getString("workId", null)))
         val bootCount = android.provider.Settings.Global.getInt(context.contentResolver, android.provider.Settings.Global.BOOT_COUNT, -1)
         assertTrue("AVD не был перезагружен между двумя вызовами", bootCount > prefs.getInt("bootCount", Int.MAX_VALUE))
+        assertEquals("Режим полёта должен сохраниться после reboot", 1,
+            android.provider.Settings.Global.getInt(context.contentResolver, android.provider.Settings.Global.AIRPLANE_MODE_ON, 0))
         assertNull("Сеть должна оставаться выключенной после reboot", context.getSystemService(android.net.ConnectivityManager::class.java).activeNetwork)
         assertTrue(container.settingsRepository.settings.first().autoSync)
         assertEquals("", container.settingsRepository.settings.first().driveAccount)

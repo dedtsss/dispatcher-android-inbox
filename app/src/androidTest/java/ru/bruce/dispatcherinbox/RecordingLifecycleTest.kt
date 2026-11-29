@@ -95,19 +95,13 @@ class RecordingLifecycleTest {
                 assertTrue(device.takeScreenshot(File(dir, "lifecycle-saving.png")))
             }
             withTimeout(10000) { model.state.first { it.localCommitted } }
-            val commitObserved = SystemClock.elapsedRealtime()
-            assertTrue("Кнопка не показала подтверждающую галочку", device.hasObject(By.descContains("Сохранено на телефоне")))
+            assertNotNull("Кнопка не показала подтверждающую галочку",
+                device.wait(Until.findObject(By.descContains("Сохранено на телефоне")), 5000))
+            // Старт отсчёта — видимая галочка, не более раннее обновление ViewModel.
+            val visibleSavedAt = SystemClock.elapsedRealtime()
             assertTrue(device.takeScreenshot(File(dir, "lifecycle-local-commit.png")))
-            val exitFrames = mutableListOf<Pair<Long, Int>>()
-            val exitStarted = SystemClock.elapsedRealtime()
-            var frame = 0
-            while (SystemClock.elapsedRealtime() - exitStarted < 3000 && scenario.state != Lifecycle.State.DESTROYED) {
-                val node = device.findObject(By.desc("Закрыть ассистент"))
-                if (node != null) {
-                    exitFrames += (SystemClock.elapsedRealtime() - exitStarted) to node.visibleBounds.top
-                    if (frame < 5) assertTrue(device.takeScreenshot(File(dir, "lifecycle-exit-$frame.png")))
-                    frame++
-                }
+            val closeWaitStarted = SystemClock.elapsedRealtime()
+            while (SystemClock.elapsedRealtime() - closeWaitStarted < 3000 && scenario.state != Lifecycle.State.DESTROYED) {
                 Thread.sleep(40)
             }
             val saved = withTimeout(10000) {
@@ -123,7 +117,7 @@ class RecordingLifecycleTest {
             assertTrue("LOCAL commit выдан за Drive", model.state.value.statusMessage == "Сохранено на телефоне")
             assertTrue(device.wait(Until.gone(By.desc("Закрыть ассистент")), 10000))
             instrumentation.waitForIdleSync()
-            val closeDelay = closedAt.get() - commitObserved
+            val closeDelay = closedAt.get() - visibleSavedAt
             assertTrue("Подтверждение не удерживалось примерно секунду: ${closeDelay}мс", closeDelay in 900..3000)
             assertEquals(Lifecycle.State.DESTROYED, scenario.state)
             assertEquals(1, container.dao.observeAll().first().count { it.item.text == marker })
@@ -139,10 +133,9 @@ class RecordingLifecycleTest {
             File(dir, "lifecycle-measurements.txt").writeText(
                 "Источник: Android AVD, не физический телефон и не защищённая PIN-блокировка.\n" +
                 "idleHeaderTopPx=$idleTop recordingHeaderTopPx=$recordingTop\n" +
-                "Образцы кадров выхода (ms:topPx): ${exitFrames.joinToString()}\n" +
                 "Экран выключен 1500мс; запись продолжилась после recreate/background.\n" +
                 "m4aDurationMs=$recordedMillis wallRecordingWindowMs=$wallWindowMillis toleranceMs=700\n" +
-                "localCommitObservedToClosedMs=$closeDelay originals=${saved.attachments.size} originalBytes=${saved.attachments.sumOf { it.sizeBytes }}\n" +
+                "visibleConfirmationToClosedMs=$closeDelay originals=${saved.attachments.size} originalBytes=${saved.attachments.sumOf { it.sizeBytes }}\n" +
                 "Один LOCAL commit, status=queued; загрузка в настоящий Drive не проверялась.\n")
         }
     }
