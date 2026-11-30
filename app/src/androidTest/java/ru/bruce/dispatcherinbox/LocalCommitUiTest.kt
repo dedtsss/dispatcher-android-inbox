@@ -36,7 +36,11 @@ class LocalCommitUiTest {
     private fun awaitPanel() = assertTrue(device.wait(Until.hasObject(By.desc("Закрыть ассистент")), 10000))
     private fun awaitClosed(scenario: ActivityScenario<AssistantEntryActivity>) {
         assertTrue("Панель осталась после локального commit", device.wait(Until.gone(By.desc("Закрыть ассистент")), 10000))
-        instrumentation.waitForIdleSync()
+        val deadline = android.os.SystemClock.elapsedRealtime() + 10_000
+        while (scenario.state != Lifecycle.State.DESTROYED && android.os.SystemClock.elapsedRealtime() < deadline) {
+            instrumentation.waitForIdleSync()
+            Thread.sleep(40)
+        }
         assertEquals(Lifecycle.State.DESTROYED, scenario.state)
     }
     private suspend fun awaitSaved(marker: String) = withTimeout(10000) {

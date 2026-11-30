@@ -77,14 +77,16 @@ class QueueArchiveUiTest {
                     scrollUntilVisible(row, "запись $marker со статусом $status")
                     assertTrue("Не показан статус $status у $marker", device.wait(Until.hasObject(row), 3000))
                 }
-                assertVisibleStatus("$prefix-failed", "Ошибка загрузки")
-                assertVisibleStatus("$prefix-uploading", "Отправляется")
-                assertVisibleStatus("$prefix-waiting", "На телефоне · В очереди")
-                assertVisibleStatus("$prefix-sent", "Отправлено")
+                // Эти вложения новее записей статусов и находятся вверху LazyColumn.
+                // Ищем их до прокрутки вниз, не теряя элементы за верхней границей.
                 scrollUntilVisible(By.descContains("not-a-file.pdf"), "имя файла изображения")
                 assertTrue("Изображение классифицировано по расширению, а не MIME", device.hasObject(By.descContains("Тип: фотография")))
                 scrollUntilVisible(By.descContains("not-an-image.jpg"), "имя файла документа")
                 assertTrue("Документ классифицирован как изображение по расширению", device.hasObject(By.descContains("Тип: документ")))
+                assertVisibleStatus("$prefix-failed", "Ошибка загрузки")
+                assertVisibleStatus("$prefix-uploading", "Отправляется")
+                assertVisibleStatus("$prefix-waiting", "На телефоне · В очереди")
+                assertVisibleStatus("$prefix-sent", "Отправлено")
                 val evidence = File(context.getExternalFilesDir(null), "catching-evidence").apply { mkdirs() }
                 assertTrue(device.takeScreenshot(File(evidence, "queue-types-and-delivery-status.png")))
 
