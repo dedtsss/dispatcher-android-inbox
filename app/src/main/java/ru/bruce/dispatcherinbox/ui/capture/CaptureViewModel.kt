@@ -50,7 +50,7 @@ data class CaptureUiState(
 internal class CaptureSession(
     private val application: Application,
     private val repository: InboxRepository,
-    settingsRepository: SettingsRepository,
+    private val settingsRepository: SettingsRepository,
     private val source: String,
     amplitudeSource: (() -> Int)? = null,
 ) {
