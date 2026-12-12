@@ -89,6 +89,22 @@ emulator -avd "$emulator_name" -no-window -no-audio -no-boot-anim -no-snapshot \
 emulator_pid=$!
 adb wait-for-device
 timeout 300s bash -c 'until [[ "$(adb shell getprop sys.boot_completed | tr -d "\r")" == 1 ]]; do sleep 2; done'
+set_offline() {
+  adb shell svc wifi disable
+  adb shell svc data disable
+  adb shell cmd connectivity airplane-mode enable
+  timeout 30s bash -c 'until [[ "$(adb shell settings get global airplane_mode_on | tr -d "\r")" == 1 ]]; do sleep 1; done'
+  [[ "$(adb shell settings get global airplane_mode_on | tr -d "\r")" == 1 ]] || {
+    echo "Не удалось подготовить AVD offline" >&2
+    return 1
+  }
+  adb shell dumpsys connectivity > "$run_dir/evidence/connectivity-offline.txt"
+  if grep -Eq 'NetworkAgentInfo\{[^}]*CONNECTED' "$run_dir/evidence/connectivity-offline.txt"; then
+    echo "В AVD осталась активная сеть после отключения transport" >&2
+    return 1
+  fi
+}
+set_offline
 
 debug_apk=app/build/outputs/apk/debug/app-debug.apk
 test_apk=app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
@@ -112,7 +128,22 @@ adb install -r "$test_apk"
 adb shell pm grant ru.bruce.dispatcherinbox android.permission.RECORD_AUDIO
 adb shell pm grant ru.bruce.dispatcherinbox android.permission.POST_NOTIFICATIONS
 
-suite='ru.bruce.dispatcherinbox.DriveConnectionTest,ru.bruce.dispatcherinbox.CaptureIntegrationTest,ru.bruce.dispatcherinbox.AssistantIntegrationTest,ru.bruce.dispatcherinbox.LocalCommitUiTest,ru.bruce.dispatcherinbox.QueueArchiveUiTest,ru.bruce.dispatcherinbox.AssistantSurfaceUiTest,ru.bruce.dispatcherinbox.RecordingLevelUiTest,ru.bruce.dispatcherinbox.TabTransitionTest,ru.bruce.dispatcherinbox.UpdateRecoveryTest,ru.bruce.dispatcherinbox.UpdateResultRecoveryTest,ru.bruce.dispatcherinbox.RecordingLifecycleTest,ru.bruce.dispatcherinbox.MigrationTest'
+# Отдельный install-over сценарий: тестовая фикстура создаёт записи, исходный
+# debug APK закрывается, затем устанавливается поверх с сохранением app data.
+runner=ru.bruce.dispatcherinbox.test/androidx.test.runner.AndroidJUnitRunner
+timeout 120s adb shell am instrument -w -e class \
+  'ru.bruce.dispatcherinbox.HistoricalSeedTest#seedWithHistoricalRoom' "$runner" \
+  | tee "$run_dir/evidence/install-over-seed.txt"
+grep -q 'OK (1 test)' "$run_dir/evidence/install-over-seed.txt"
+adb shell am force-stop ru.bruce.dispatcherinbox
+adb install -r "$debug_apk" | tee "$run_dir/evidence/install-over.txt"
+grep -q 'Success' "$run_dir/evidence/install-over.txt"
+timeout 120s adb shell am instrument -w -e class \
+  'ru.bruce.dispatcherinbox.MigrationTest#actualInstallOverPreservesData' "$runner" \
+  | tee "$run_dir/evidence/install-over-verify.txt"
+grep -q 'OK (1 test)' "$run_dir/evidence/install-over-verify.txt"
+
+suite='ru.bruce.dispatcherinbox.DriveConnectionTest,ru.bruce.dispatcherinbox.CaptureIntegrationTest,ru.bruce.dispatcherinbox.AssistantIntegrationTest,ru.bruce.dispatcherinbox.LocalCommitUiTest,ru.bruce.dispatcherinbox.QueueArchiveUiTest,ru.bruce.dispatcherinbox.AssistantSurfaceUiTest,ru.bruce.dispatcherinbox.RecordingLevelUiTest,ru.bruce.dispatcherinbox.TabTransitionTest,ru.bruce.dispatcherinbox.UpdateRecoveryTest,ru.bruce.dispatcherinbox.UpdateResultRecoveryTest,ru.bruce.dispatcherinbox.RecordingLifecycleTest'
 timeout 900s adb shell am instrument -w -e class "$suite" \
   ru.bruce.dispatcherinbox.test/androidx.test.runner.AndroidJUnitRunner \
   | tee "$run_dir/evidence/instrumentation.txt"
@@ -136,7 +167,8 @@ adb pull /sdcard/Android/data/ru.bruce.dispatcherinbox/files/catching-evidence \
 adb reboot
 adb wait-for-device
 timeout 300s bash -c 'until [[ "$(adb shell getprop sys.boot_completed | tr -d "\r")" == 1 ]]; do sleep 2; done'
-# Сеть намеренно не переключаем после reboot: тест сам проверяет, что AVD остался offline.
+# Повторно проверить offline после перезапуска, не доверяя сохранению настроек AVD.
+set_offline
 timeout 120s adb shell am instrument -w -e class \
   'ru.bruce.dispatcherinbox.WorkRebootRecoveryTest#verifyAfterRebootWithoutManualSchedule' \
   ru.bruce.dispatcherinbox.test/androidx.test.runner.AndroidJUnitRunner \
