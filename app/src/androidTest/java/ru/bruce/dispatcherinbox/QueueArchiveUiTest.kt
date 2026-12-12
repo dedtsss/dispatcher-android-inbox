@@ -64,7 +64,10 @@ class QueueArchiveUiTest {
                 device.findObjects(By.text("Очередь")).last().click()
                 assertTrue(device.wait(Until.hasObject(By.text("Очистить отправленные ($sentCount)")), 10000))
                 fun scrollUntilVisible(selector: androidx.test.uiautomator.BySelector, description: String) {
-                    for (attempt in 0 until 8) {
+                    // Существующие записи сохраняются между проверками; прокручиваем
+                    // достаточно далеко, чтобы найти тестовую запись в длинной очереди.
+                    val maxSwipes = existing.size + entries.size + 10
+                    for (attempt in 0 until maxSwipes) {
                         if (device.hasObject(selector)) return
                         device.swipe(device.displayWidth / 2, device.displayHeight * 4 / 5,
                             device.displayWidth / 2, device.displayHeight / 3, 24)
