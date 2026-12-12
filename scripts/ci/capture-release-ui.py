@@ -170,8 +170,15 @@ try:
     root = snapshot('capture-assistant-file-return-390')
     assert target(root, 'Остановить и сохранить')
     tap(root, 'Остановить и сохранить')
-    root = snapshot('capture-assistant-saved-return-390')
-    assert not any(n.get('content-desc') == 'Закрыть ассистент' for n in root.iter('node'))
+    close_deadline = time.monotonic() + 5
+    while True:
+        root = current()
+        if not any(n.get('content-desc') == 'Закрыть ассистент' for n in root.iter('node')):
+            break
+        if time.monotonic() >= close_deadline:
+            raise AssertionError('Ассистент не закрылся после локального сохранения за 5 секунд')
+        time.sleep(0.25)
+    snapshot('capture-assistant-saved-return-390')
     geometry['assistant390'] = {'idleHeaderTopPx': idle_top, 'recordingHeaderTopPx': recording_top, 'signal': 'AVD: не физический телефон'}
     (OUT / 'capture-geometry.json').write_text(json.dumps(geometry, ensure_ascii=False, indent=2))
     (OUT / 'capture-source.json').write_text(json.dumps({'head': Path('release/source-head.txt').read_text().strip(), 'releaseSha256': hashlib.sha256(APK.read_bytes()).hexdigest(), 'baseline': 'v0.6.11' if BASE.exists() else None, 'signal': 'Эмулятор: системный микрофон; не физическая речь и не калибровка чувствительности.'}, ensure_ascii=False, indent=2))

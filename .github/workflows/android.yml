@@ -232,14 +232,22 @@ jobs:
         if: always()
         run: |
           mkdir -p visual-proof
-          cp -r visual/. visual-proof/ 2>/dev/null || true
+          # Сохраняем XML всех измеренных состояний, но снимки экрана берём
+          # только для ключевых размеров и переходов, чтобы не превышать
+          # прежний лимит 5 MiB при сохранении проверок.
+          for path in visual/*.xml visual/capture-geometry.json visual/capture-source.json visual/provenance.json; do
+            [ ! -f "$path" ] || cp "$path" visual-proof/
+          done
+          for name in capture-idle-360x640 capture-idle-360x800 capture-idle-390x844 capture-idle-412x915 capture-recording-390 capture-saved-390 capture-queue-390 capture-settings-compact-390 capture-settings-assistant-options-390 capture-assistant-idle-390 capture-assistant-recording-390 capture-assistant-file-picker-390 capture-assistant-file-return-390 capture-assistant-saved-return-390; do
+            [ ! -f "visual/$name.png" ] || cp "visual/$name.png" visual-proof/
+          done
           for variant in debug release; do
             schema_dir="app/schemas/$variant/ru.bruce.dispatcherinbox.data.InboxDatabase"
             schema_version=$(find "$schema_dir" -maxdepth 1 -name '*.json' -printf '%f\n' | sed 's/\.json$//' | sort -n | tail -n 1)
             test -n "$schema_version"
             cp "$schema_dir/$schema_version.json" "visual-proof/room-schema-$variant-$schema_version.json"
           done
-          for path in evidence/lifecycle-*.png evidence/lifecycle-*.txt evidence/reboot-*.txt evidence/meter-*.png evidence/meter-*.txt instrumentation.txt restart.txt reboot-seed.txt reboot-verify.txt reboot-jobs.txt sync-reliability.txt installed-package.txt release/source-head.txt release/certificate.txt release/package.txt upgrade-evidence/*-verify.txt upgrade-evidence/*-before-upgrade.txt upgrade-evidence/v2-debug-writer-*.txt; do
+          for path in evidence/lifecycle-local-commit.png evidence/lifecycle-recording-with-file.png evidence/lifecycle-*.txt evidence/reboot-*.txt evidence/meter-low.png evidence/meter-loud.png evidence/meter-*.txt instrumentation.txt restart.txt reboot-seed.txt reboot-verify.txt reboot-jobs.txt sync-reliability.txt installed-package.txt release/source-head.txt release/certificate.txt release/package.txt upgrade-evidence/*-verify.txt upgrade-evidence/*-before-upgrade.txt upgrade-evidence/v2-debug-writer-*.txt; do
             [ ! -f "$path" ] || cp "$path" visual-proof/
           done
           python3 - <<'PYTHON'
