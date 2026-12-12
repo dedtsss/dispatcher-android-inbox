@@ -80,12 +80,12 @@ class QueueArchiveUiTest {
                     scrollUntilVisible(row, "запись $marker со статусом $status")
                     assertTrue("Не показан статус $status у $marker", device.wait(Until.hasObject(row), 3000))
                 }
-                // Эти вложения новее записей статусов и находятся вверху LazyColumn.
-                // Ищем их до прокрутки вниз, не теряя элементы за верхней границей.
-                scrollUntilVisible(By.descContains("not-a-file.pdf"), "имя файла изображения")
-                assertTrue("Изображение классифицировано по расширению, а не MIME", device.hasObject(By.descContains("Тип: фотография")))
+                // Список упорядочен по createdAt DESC; проверяем сверху вниз,
+                // чтобы поиск не пытался вернуть LazyColumn к уже пройденным строкам.
                 scrollUntilVisible(By.descContains("not-an-image.jpg"), "имя файла документа")
                 assertTrue("Документ классифицирован как изображение по расширению", device.hasObject(By.descContains("Тип: документ")))
+                scrollUntilVisible(By.descContains("not-a-file.pdf"), "имя файла изображения")
+                assertTrue("Изображение классифицировано по расширению, а не MIME", device.hasObject(By.descContains("Тип: фотография")))
                 // Список упорядочен по createdAt DESC: sent создана позже
                 // остальных статусных fixtures и должна проверяться раньше них.
                 assertVisibleStatus("$prefix-sent", "Отправлено")
