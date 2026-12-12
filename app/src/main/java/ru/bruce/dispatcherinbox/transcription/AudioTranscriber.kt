@@ -8,7 +8,7 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.asRequestBody
 import okhttp3.RequestBody.Companion.toRequestBody
-import org.json.JSONObject
+import com.google.gson.Gson
 import java.io.File
 import java.io.IOException
 import java.util.concurrent.TimeUnit
@@ -36,9 +36,11 @@ class AudioTranscriber(
         client.newCall(request).execute().use { response ->
             val payload = response.body?.string().orEmpty()
             if (!response.isSuccessful) throw IOException("Распознавание отклонено (HTTP ${response.code})")
-            val text = JSONObject(payload).optString("text", "")
+            val text = Gson().fromJson(payload, TranscriptionResponse::class.java)?.text.orEmpty()
             if (text.isEmpty()) throw IOException("Сервис вернул пустой текст распознавания")
             text
         }
     }
+
+    private data class TranscriptionResponse(val text: String? = null)
 }
