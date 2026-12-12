@@ -21,8 +21,8 @@ class AudioTranscriberTest {
             assertEquals("/api/v1/audio/transcriptions", request.path)
             assertEquals("Bearer unit-test-key", request.getHeader("Authorization"))
             val body = request.body.readUtf8()
-            assertTrue(body.contains("name=\"model\"\r\n\r\nopenai/whisper-1"))
-            assertTrue(body.contains("name=\"language\"\r\n\r\nru"))
+            assertEquals("openai/whisper-1", multipartField(body, "model"))
+            assertEquals("ru", multipartField(body, "language"))
             assertTrue(body.contains("name=\"file\"; filename=\"${audio.name}\""))
             assertEquals("  Привет, мир!\n", result)
         } finally {
@@ -48,5 +48,15 @@ class AudioTranscriberTest {
             audio.delete()
             server.shutdown()
         }
+    }
+
+    private fun multipartField(body: String, name: String): String {
+        val fieldStart = body.indexOf("name=\"$name\"")
+        require(fieldStart >= 0) { "Missing multipart field: $name" }
+        val valueStart = body.indexOf("\r\n\r\n", fieldStart)
+        require(valueStart >= 0) { "Missing multipart field value: $name" }
+        val valueEnd = body.indexOf("\r\n", valueStart + 4)
+        require(valueEnd >= 0) { "Unterminated multipart field value: $name" }
+        return body.substring(valueStart + 4, valueEnd)
     }
 }
