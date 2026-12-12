@@ -9,6 +9,9 @@ import ru.bruce.dispatcherinbox.data.SettingsRepository
 import ru.bruce.dispatcherinbox.data.InboxDatabase
 import java.io.File
 import java.security.MessageDigest
+import kotlin.coroutines.resume
+import kotlin.coroutines.suspendCoroutine
+import kotlin.coroutines.intrinsics.COROUTINE_SUSPENDED
 
 class HistoricalSeedTest {
     @Test fun demonstrateHistoricalDebugSender() = runBlocking<Unit> {
@@ -71,8 +74,11 @@ class HistoricalSeedTest {
         room.close()
         if (InstrumentationRegistry.getArguments().getString("historicalDriveAccount") == "true") {
             // Синтетическая настройка для install-over; не выдаём её за настоящий OAuth grant.
-            SettingsRepository(context).setDriveAccount("migration@example.test")
-            SettingsRepository(context).setDriveStatus("Подключён · Catching/Inbox")
+            // Fixture собирается отдельно с исходниками разных версий приложения.
+            // Reflection позволяет запускать один helper там, где API настройки ещё не существовал.
+            val repository = SettingsRepository(context)
+            repository.invokeOptionalSuspend("setDriveAccount", "migration@example.test")
+            repository.invokeOptionalSuspend("setDriveStatus", "Подключён · Catching/Inbox")
         }
         verifyWithHistoricalRoom()
     }
@@ -80,10 +86,12 @@ class HistoricalSeedTest {
     @Test fun verifyWithHistoricalRoom() {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         if (InstrumentationRegistry.getArguments().getString("historicalDriveAccount") == "true") runBlocking {
-            val settings = SettingsRepository(context).settings.first()
-            org.junit.Assert.assertEquals("migration@example.test", settings.driveAccount)
-            org.junit.Assert.assertEquals("Подключён · Catching/Inbox", settings.driveStatus)
-            org.junit.Assert.assertFalse(settings.autoSync)
+            val settings = SettingsRepository(context).settings.first() as Any
+            val driveAccount = settings.javaClass.methods.firstOrNull { it.name == "getDriveAccount" }?.invoke(settings)
+            val driveStatus = settings.javaClass.methods.firstOrNull { it.name == "getDriveStatus" }?.invoke(settings)
+            org.junit.Assert.assertEquals("migration@example.test", driveAccount)
+            org.junit.Assert.assertEquals("Подключён · Catching/Inbox", driveStatus)
+            org.junit.Assert.assertFalse(settings.javaClass.methods.first { it.name == "getAutoSync" }.invoke(settings) as Boolean)
         }
         val room = Room.databaseBuilder(context, InboxDatabase::class.java, "dispatcher-inbox.db").build()
         try {
@@ -98,5 +106,13 @@ class HistoricalSeedTest {
                 }
             }
         } finally { room.close() }
+    }
+}
+
+private suspend fun Any.invokeOptionalSuspend(name: String, value: String) {
+    val method = javaClass.methods.firstOrNull { it.name == name && it.parameterCount == 2 } ?: return
+    suspendCoroutine<Unit> { continuation ->
+        val result = method.invoke(this, value, continuation)
+        if (result !== COROUTINE_SUSPENDED) continuation.resume(Unit)
     }
 }

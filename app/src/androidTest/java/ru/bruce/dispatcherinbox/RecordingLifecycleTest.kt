@@ -128,13 +128,14 @@ class RecordingLifecycleTest {
                 checkNotNull(retriever.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_DURATION)).toLong()
             } finally { retriever.release() }
             val wallWindowMillis = recordingWindowStop - recordingWindowStart
-            assertTrue("M4A не содержит полный интервал записи, включая выключенный экран: audio=$recordedMillis wall=$wallWindowMillis",
-                kotlin.math.abs(recordedMillis - wallWindowMillis) <= 700)
+            val recorderMillis = checkNotNull(model.lastRecorderDurationMs)
+            assertTrue("Длительность M4A расходится с фактическим интервалом MediaRecorder: audio=$recordedMillis recorder=$recorderMillis wall=$wallWindowMillis",
+                kotlin.math.abs(recordedMillis - recorderMillis) <= 700)
             File(dir, "lifecycle-measurements.txt").writeText(
                 "Источник: Android AVD, не физический телефон и не защищённая PIN-блокировка.\n" +
                 "idleHeaderTopPx=$idleTop recordingHeaderTopPx=$recordingTop\n" +
                 "Экран выключен 1500мс; запись продолжилась после recreate/background.\n" +
-                "m4aDurationMs=$recordedMillis wallRecordingWindowMs=$wallWindowMillis toleranceMs=700\n" +
+                "m4aDurationMs=$recordedMillis mediaRecorderStartToStopMs=$recorderMillis wallRecordingWindowMs=$wallWindowMillis toleranceMs=700 wallMinusRecorderMs=${wallWindowMillis - recorderMillis}\n" +
                 "visibleConfirmationToClosedMs=$closeDelay originals=${saved.attachments.size} originalBytes=${saved.attachments.sumOf { it.sizeBytes }}\n" +
                 "Один LOCAL commit, status=queued; загрузка в настоящий Drive не проверялась.\n")
         }

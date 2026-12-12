@@ -26,10 +26,11 @@ class WorkRebootRecoveryTest {
     private fun awaitOffline() {
         val device = UiDevice.getInstance(InstrumentationRegistry.getInstrumentation())
         // На AVD могут быть доступны не только Wi-Fi и мобильные данные.
-        // Включаем режим полёта, затем явно выключаем радиоинтерфейсы.
+        // Режим полёта отключает все transport без telephony-команды, которой нет
+        // в google_apis AVD. Wi-Fi также выключаем явно для независимого доказательства.
         device.executeShellCommand("settings put global airplane_mode_on 1 && am broadcast -a android.intent.action.AIRPLANE_MODE --ez state true")
+        device.executeShellCommand("cmd connectivity airplane-mode enable")
         device.executeShellCommand("svc wifi disable")
-        device.executeShellCommand("svc data disable")
         assertEquals("Режим полёта не включён", 1,
             android.provider.Settings.Global.getInt(context.contentResolver, android.provider.Settings.Global.AIRPLANE_MODE_ON, 0))
         val connectivity = context.getSystemService(android.net.ConnectivityManager::class.java)

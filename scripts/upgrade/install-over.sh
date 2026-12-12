@@ -3,10 +3,8 @@ set -euo pipefail
 [ "${GITHUB_ACTIONS:-}" = true ] && [ "${GITHUB_REPOSITORY:-}" = dedtsss/dispatcher-android-inbox ]
 # Только выделенный эмулятор: очистка между независимыми историческими сценариями.
 # Исторический debug содержит фиктивный отправитель; блокируем его до первого старта.
-adb shell svc wifi disable
-adb shell svc data disable
-sleep 3
 mkdir -p upgrade-evidence
+scripts/ci/prepare-android-offline.sh upgrade-evidence/connectivity-offline.txt
 runner=ru.bruce.dispatcherinbox.test/androidx.test.runner.AndroidJUnitRunner
 for label in ${UPGRADE_LABELS:-v1 v2 v060 v061 v062 v064 v065 v068 v069 v0610 v0611}; do
   adb uninstall ru.bruce.dispatcherinbox >/dev/null 2>&1 || true

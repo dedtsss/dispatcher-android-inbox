@@ -38,6 +38,8 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
@@ -72,6 +74,29 @@ fun SettingsScreen(
         ru.bruce.dispatcherinbox.update.UpdateSection()
         SyncNotificationPermission()
         Text("Настройки", style = MaterialTheme.typography.headlineSmall)
+        Text("Распознавание голоса", style = MaterialTheme.typography.titleMedium)
+        Text("После записи выбранный сервис создаёт дословный русский текст. M4A сохраняется отдельно; при ошибке сети или ключа запись остаётся на телефоне.",
+            style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            FilterChip(settings.transcriptionProvider == "openrouter", { viewModel.setTranscriptionProvider("openrouter") }, { Text("OpenRouter") })
+            FilterChip(settings.transcriptionProvider == "openai", { viewModel.setTranscriptionProvider("openai") }, { Text("OpenAI") })
+        }
+        val selectedProvider = settings.transcriptionProvider
+        val selectedKeyExists = if (selectedProvider == "openai") settings.hasOpenAiKey else settings.hasOpenRouterKey
+        var apiKeyDraft by rememberSaveable(selectedProvider) { mutableStateOf("") }
+        OutlinedTextField(
+            value = apiKeyDraft,
+            onValueChange = { apiKeyDraft = it },
+            label = { Text(if (selectedProvider == "openai") "Ключ OpenAI" else "Ключ OpenRouter") },
+            visualTransformation = PasswordVisualTransformation(),
+            singleLine = true,
+            modifier = Modifier.fillMaxWidth(),
+            supportingText = { Text(if (selectedKeyExists) "Ключ зашифрован Android Keystore" else "Ключ хранится только на этом устройстве") },
+        )
+        Button(onClick = {
+            viewModel.setTranscriptionApiKey(selectedProvider, apiKeyDraft)
+            apiKeyDraft = ""
+        }, enabled = apiKeyDraft.isNotBlank(), modifier = Modifier.fillMaxWidth()) { Text("Сохранить ключ на устройстве") }
         val context = LocalContext.current
         var driveExpanded by rememberSaveable { mutableStateOf(false) }
         Surface(shape = RoundedCornerShape(16.dp), color = MaterialTheme.colorScheme.surfaceVariant) {
@@ -156,7 +181,7 @@ fun SettingsScreen(
             enabled = settings.assistantOpenMode == "voice")
         AssistantStatus()
         Text(
-            "На HyperOS экран обычно называется «Помощник и голосовой ввод». Выберите «Catching» как цифрового помощника. Голосовой ввод менять не нужно: приложение не распознает речь.",
+            "На HyperOS экран обычно называется «Помощник и голосовой ввод». Выберите «Catching» как цифрового помощника. Для распознавания записи системный голосовой ввод менять не нужно.",
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             style = MaterialTheme.typography.bodySmall,
         )

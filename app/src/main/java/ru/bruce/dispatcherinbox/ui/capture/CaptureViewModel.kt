@@ -10,6 +10,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.filter
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -55,10 +56,12 @@ internal class CaptureSession(
 ) {
     private val sessionScope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + Dispatchers.Main.immediate)
     private val recorder = VoiceRecorder(application)
+    val lastRecorderDurationMs get() = recorder.lastRecordingDurationMs
     // Подмена доступна только конструктору теста; штатная Factory всегда читает MediaRecorder.
     private val readAmplitude = amplitudeSource ?: recorder::currentAmplitude
     private val levelMeter = RecordingLevelMeter()
     private val audioFeedback = AudioFeedbackManager()
+    private val transcriber = ru.bruce.dispatcherinbox.transcription.AudioTranscriber()
     private val localState = MutableStateFlow(CaptureUiState())
     private val committedId = MutableStateFlow<String?>(null)
     private var amplitudeJob: kotlinx.coroutines.Job? = null
@@ -268,6 +271,29 @@ internal class CaptureSession(
                 fileSelection?.await()
                 attachmentImportJob?.join()
                 check(!attachmentImportFailed) { "Аудио сохранено в черновике. Не все выбранные файлы добавлены: повторите выбор файла или сохраните доступный состав" }
+                val voiceDraft = localState.value.attachments.firstOrNull { it.mimeType?.startsWith("audio/") == true }
+                if (voiceDraft != null && localState.value.text.isBlank()) {
+                    runCatching {
+                        val (providerName, key) = settingsRepository.transcriptionCredentials(
+                            settingsRepository.settings.first().transcriptionProvider,
+                        )
+                        if (key.isNotBlank()) {
+                            kotlinx.coroutines.withTimeout(45_000) {
+                                transcriber.transcribe(
+                                    java.io.File(voiceDraft.localPath),
+                                    if (providerName == "openai") ru.bruce.dispatcherinbox.transcription.TranscriptionProvider.OPENAI
+                                    else ru.bruce.dispatcherinbox.transcription.TranscriptionProvider.OPENROUTER,
+                                    key,
+                                )
+                            }
+                        } else ""
+                    }.onSuccess { transcript ->
+                        if (transcript.isNotEmpty()) {
+                            localState.value = localState.value.copy(text = transcript)
+                            persistDraft()
+                        }
+                    }
+                }
                 saveInternal(localState.value.attachments)
             } catch (error: Exception) {
                 rawVoicePath?.let { path ->
@@ -360,6 +386,7 @@ class CaptureViewModel(
             sessions[source]?.takeUnless { it.isCommitted } ?: CaptureSession(application, repository, settingsRepository, source).also { sessions[source] = it }
         }
     val state get() = session.state
+    internal val lastRecorderDurationMs get() = session.lastRecorderDurationMs
     val close get() = session.close
     fun setText(value: String) = session.setText(value)
     fun beginFileSelection() = session.beginFileSelection()

@@ -8,6 +8,7 @@ import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.first
 
 private val Context.settingsDataStore by preferencesDataStore(name = "dispatcher_settings")
 
@@ -21,6 +22,9 @@ data class AppSettings(
     val wifiOnly: Boolean = false,
     val defaultOpenMode: String = "text",
     val closeAfterSave: Boolean = false,
+    val transcriptionProvider: String = "openrouter",
+    val hasOpenRouterKey: Boolean = false,
+    val hasOpenAiKey: Boolean = false,
     val localCopyPolicy: String = "keep",
     val cleanupEnabledAt: Long = 0,
     val syncLastAttemptAt: Long = 0,
@@ -43,7 +47,12 @@ class SettingsRepository(private val context: Context) {
         val wifiOnly = booleanPreferencesKey("wifi_only")
         val defaultOpenMode = stringPreferencesKey("default_open_mode")
         val closeAfterSave = booleanPreferencesKey("close_after_save")
+        val transcriptionProvider = stringPreferencesKey("transcription_provider")
+        val openRouterKey = stringPreferencesKey("openrouter_api_key_keystore_ciphertext")
+        val openAiKey = stringPreferencesKey("openai_api_key_keystore_ciphertext")
     }
+
+    private val keyVault = ApiKeyVault()
 
     val settings: Flow<AppSettings> = context.settingsDataStore.data.map { values ->
         AppSettings(
@@ -60,6 +69,9 @@ class SettingsRepository(private val context: Context) {
             wifiOnly = values[Keys.wifiOnly] ?: false,
             defaultOpenMode = values[Keys.defaultOpenMode] ?: "text",
             closeAfterSave = values[Keys.closeAfterSave] ?: false,
+            transcriptionProvider = values[Keys.transcriptionProvider] ?: "openrouter",
+            hasOpenRouterKey = !values[Keys.openRouterKey].isNullOrEmpty(),
+            hasOpenAiKey = !values[Keys.openAiKey].isNullOrEmpty(),
         )
     }
 
@@ -98,6 +110,22 @@ class SettingsRepository(private val context: Context) {
     }
     suspend fun setDefaultOpenMode(value: String) = update(Keys.defaultOpenMode, value)
     suspend fun setCloseAfterSave(value: Boolean) = update(Keys.closeAfterSave, value)
+
+    suspend fun setTranscriptionProvider(value: String) = update(Keys.transcriptionProvider, if (value == "openai") "openai" else "openrouter")
+
+    suspend fun setTranscriptionApiKey(provider: String, value: String) {
+        val key = if (provider == "openai") Keys.openAiKey else Keys.openRouterKey
+        update(key, keyVault.encrypt(value.trim()))
+    }
+
+    suspend fun transcriptionCredentials(provider: String): Pair<String, String> {
+        val values = context.settingsDataStore.data.map { preferences ->
+            val selected = if (provider == "openai") "openai" else "openrouter"
+            val key = if (selected == "openai") Keys.openAiKey else Keys.openRouterKey
+            selected to keyVault.decrypt(preferences[key].orEmpty())
+        }
+        return values.first()
+    }
 
     private suspend fun <T> update(key: androidx.datastore.preferences.core.Preferences.Key<T>, value: T) {
         context.settingsDataStore.edit { it[key] = value }
