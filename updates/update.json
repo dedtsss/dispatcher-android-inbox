@@ -1,8 +1,8 @@
 {
-  "versionCode": 17,
-  "versionName": "0.6.11",
-  "apkUrl": "https://github.com/dedtsss/dispatcher-android-inbox/releases/download/v0.6.11/catching-0.6.11-release.apk",
-  "sha256": "4dde0d3deed2ee8f132af8bbd2810f6716e0c5e2480b98332e54f10dd465ae88",
+  "versionCode": 21,
+  "versionName": "0.6.15",
+  "apkUrl": "https://github.com/dedtsss/dispatcher-android-inbox/releases/download/v0.6.15/catching-0.6.15-release.apk",
+  "sha256": "3c6b3e4ea1679a1f8072b647af3c9185ff49c042de9b96fff776353f9f017cd3",
   "packageName": "ru.bruce.dispatcherinbox",
   "signerSha256": "873bc4580e6d0387a37a155f5c6a6adba71d10408f53fd9d1e8834d54045a645"
 }
