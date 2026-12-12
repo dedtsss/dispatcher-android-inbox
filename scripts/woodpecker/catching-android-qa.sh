@@ -91,7 +91,10 @@ adb wait-for-device
 timeout 300s bash -c 'until [[ "$(adb shell getprop sys.boot_completed | tr -d "\r")" == 1 ]]; do sleep 2; done'
 set_offline() {
   adb shell svc wifi disable
-  adb shell svc data disable
+  # Образ google_apis AVD не содержит telephony service, поэтому `svc data`
+  # завершается ошибкой `Can't find service: phone`. Airplane mode отключает
+  # сетевые transport независимо от наличия модема; проверка active network
+  # ниже остаётся обязательной.
   adb shell cmd connectivity airplane-mode enable
   timeout 30s bash -c 'until [[ "$(adb shell settings get global airplane_mode_on | tr -d "\r")" == 1 ]]; do sleep 1; done'
   [[ "$(adb shell settings get global airplane_mode_on | tr -d "\r")" == 1 ]] || {
