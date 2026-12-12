@@ -234,7 +234,10 @@ jobs:
           mkdir -p visual-proof
           cp -r visual/. visual-proof/ 2>/dev/null || true
           for variant in debug release; do
-            cp "app/schemas/$variant/ru.bruce.dispatcherinbox.data.InboxDatabase/5.json" "visual-proof/room-schema-$variant-5.json"
+            schema_dir="app/schemas/$variant/ru.bruce.dispatcherinbox.data.InboxDatabase"
+            schema_version=$(find "$schema_dir" -maxdepth 1 -name '*.json' -printf '%f\n' | sed 's/\.json$//' | sort -n | tail -n 1)
+            test -n "$schema_version"
+            cp "$schema_dir/$schema_version.json" "visual-proof/room-schema-$variant-$schema_version.json"
           done
           for path in evidence/lifecycle-*.png evidence/lifecycle-*.txt evidence/reboot-*.txt evidence/meter-*.png evidence/meter-*.txt instrumentation.txt restart.txt reboot-seed.txt reboot-verify.txt reboot-jobs.txt sync-reliability.txt installed-package.txt release/source-head.txt release/certificate.txt release/package.txt upgrade-evidence/*-verify.txt upgrade-evidence/*-before-upgrade.txt upgrade-evidence/v2-debug-writer-*.txt; do
             [ ! -f "$path" ] || cp "$path" visual-proof/
