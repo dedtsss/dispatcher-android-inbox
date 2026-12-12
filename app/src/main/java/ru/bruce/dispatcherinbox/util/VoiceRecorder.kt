@@ -8,6 +8,9 @@ import java.io.File
 class VoiceRecorder(private val context: Context) {
     private var recorder: MediaRecorder? = null
     private var outputFile: File? = null
+    private var startedAtElapsedRealtime: Long? = null
+    var lastRecordingDurationMs: Long? = null
+        private set
 
     fun start(file: File) {
         check(recorder == null) { "Запись уже идет" }
@@ -26,6 +29,7 @@ class VoiceRecorder(private val context: Context) {
             mediaRecorder.setOutputFile(file.absolutePath)
             mediaRecorder.prepare()
             mediaRecorder.start()
+            startedAtElapsedRealtime = android.os.SystemClock.elapsedRealtime()
             recorder = mediaRecorder
             outputFile = file
         } catch (error: Exception) {
@@ -38,13 +42,14 @@ class VoiceRecorder(private val context: Context) {
     fun stop(): File {
         val activeRecorder = recorder ?: error("Запись не запущена")
         val file = outputFile ?: error("Файл записи не создан")
+        lastRecordingDurationMs = startedAtElapsedRealtime?.let { android.os.SystemClock.elapsedRealtime() - it }
+        startedAtElapsedRealtime = null
         recorder = null
         outputFile = null
         try {
             activeRecorder.stop()
         } catch (error: RuntimeException) {
-            file.delete()
-            throw IllegalStateException("Не удалось сохранить аудиозапись", error)
+            throw IllegalStateException("Не удалось завершить аудиозапись. Исходный файл сохранён в черновике", error)
         } finally {
             activeRecorder.release()
         }
@@ -61,6 +66,7 @@ class VoiceRecorder(private val context: Context) {
         recorder?.release()
         recorder = null
         outputFile = null
+        startedAtElapsedRealtime = null
         file?.delete()
     }
 }
