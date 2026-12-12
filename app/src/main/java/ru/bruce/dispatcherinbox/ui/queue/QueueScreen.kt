@@ -34,6 +34,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -46,6 +47,7 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.style.TextOverflow
@@ -66,6 +68,8 @@ fun QueueScreen(viewModel: QueueViewModel) {
     var showArchived by rememberSaveable { mutableStateOf(false) }
     var confirmArchive by rememberSaveable { mutableStateOf(false) }
     val visible = entries.filter { (it.item.archivedAt != null) == showArchived }
+    val listState = rememberLazyListState()
+    LaunchedEffect(showArchived) { listState.scrollToItem(0) }
     val sentCount = entries.count { it.item.archivedAt == null && it.item.status == InboxStatus.SYNCED && it.item.syncedAt != null }
     Column(Modifier.fillMaxSize().padding(horizontal = 16.dp, vertical = 12.dp)) {
         Text("Очередь", style = MaterialTheme.typography.headlineSmall)
@@ -88,7 +92,7 @@ fun QueueScreen(viewModel: QueueViewModel) {
                 modifier = Modifier.padding(top = 40.dp),
             )
         } else {
-            LazyColumn(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            LazyColumn(state = listState, verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 items(visible, key = { it.item.id }) { entry ->
                     QueueCard(entry, settings.driveAccount.isNotBlank(), connect, viewModel::retry, viewModel::delete,
                         showArchived, viewModel::restoreArchived)

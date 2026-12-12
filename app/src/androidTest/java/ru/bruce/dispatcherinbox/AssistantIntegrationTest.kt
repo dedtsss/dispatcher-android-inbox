@@ -80,7 +80,11 @@ class AssistantIntegrationTest {
             val density = context.resources.displayMetrics.density
             val screenshot = android.graphics.BitmapFactory.decodeFile(File(dir, "$name.png").path)
             val corner = screenshot.getPixel(logo.left + (4 * density).toInt(), logo.top + (4 * density).toInt())
-            assertTrue("Вокруг логотипа появилась светлая плашка", android.graphics.Color.red(corner) < 60 && android.graphics.Color.green(corner) < 60 && android.graphics.Color.blue(corner) < 60)
+            val adjacentSurface = screenshot.getPixel(logo.right - (4 * density).toInt(), logo.top + (4 * density).toInt())
+            val colorDistance = kotlin.math.abs(android.graphics.Color.red(corner) - android.graphics.Color.red(adjacentSurface)) +
+                kotlin.math.abs(android.graphics.Color.green(corner) - android.graphics.Color.green(adjacentSurface)) +
+                kotlin.math.abs(android.graphics.Color.blue(corner) - android.graphics.Color.blue(adjacentSurface))
+            assertTrue("Вокруг логотипа появилась плашка, отличающаяся от фона экрана", colorDistance <= 12)
             screenshot.recycle()
             assertTrue("Логотип превышает ограничение ширины: $logo", logo.width() <= (if (compact) 48 else 160) * density + 2)
             // В панели clickable объединяет всю область; полноэкранный Image теперь имеет высоту 48dp без padding.

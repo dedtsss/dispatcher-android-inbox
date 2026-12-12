@@ -155,7 +155,9 @@ fun CaptureScreen(
     val lifecycleOwner = androidx.lifecycle.compose.LocalLifecycleOwner.current
     LaunchedEffect(compact, lifecycleOwner, state.localCommitted) {
         if (compact && state.localCommitted) lifecycleOwner.lifecycle.repeatOnLifecycle(androidx.lifecycle.Lifecycle.State.STARTED) {
-            kotlinx.coroutines.delay(1_000)
+            // Сохраняем видимый индикатор после отрисовки, а не только с момента
+            // обновления ViewModel: accessibility/UI может увидеть его позже.
+            kotlinx.coroutines.delay(1_500)
             onClose()
         }
     }
