@@ -86,10 +86,12 @@ class QueueArchiveUiTest {
                 assertTrue("Изображение классифицировано по расширению, а не MIME", device.hasObject(By.descContains("Тип: фотография")))
                 scrollUntilVisible(By.descContains("not-an-image.jpg"), "имя файла документа")
                 assertTrue("Документ классифицирован как изображение по расширению", device.hasObject(By.descContains("Тип: документ")))
+                // Список упорядочен по createdAt DESC: sent создана позже
+                // остальных статусных fixtures и должна проверяться раньше них.
+                assertVisibleStatus("$prefix-sent", "Отправлено")
                 assertVisibleStatus("$prefix-failed", "Ошибка загрузки")
                 assertVisibleStatus("$prefix-uploading", "Отправляется")
                 assertVisibleStatus("$prefix-waiting", "На телефоне · В очереди")
-                assertVisibleStatus("$prefix-sent", "Отправлено")
                 val evidence = File(context.getExternalFilesDir(null), "catching-evidence").apply { mkdirs() }
                 assertTrue(device.takeScreenshot(File(evidence, "queue-types-and-delivery-status.png")))
 
