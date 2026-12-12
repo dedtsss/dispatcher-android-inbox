@@ -69,6 +69,10 @@ class SyncReliabilityTest {
         repo.restoreArchived(archivedId)
         assertNull(dao.getById(archivedId)!!.item.archivedAt)
         assertArrayEquals(byteArrayOf(9, 8, 7), archivedOriginal.readBytes())
+        // Эти queued/error fixtures проверяют защиту архивации. Удаляем их
+        // до отдельного сценария автосинхронизации, чтобы worker видел ровно
+        // одну ожидающую отправки запись и счётчик gateway проверял именно её.
+        protectedIds.forEach { id -> dao.deleteById(id) }
         suspend fun awaitState(id: String, expected: String): InboxItemWithAttachments = withTimeout(15000) {
             while (true) {
                 val result = dao.getById(id)
