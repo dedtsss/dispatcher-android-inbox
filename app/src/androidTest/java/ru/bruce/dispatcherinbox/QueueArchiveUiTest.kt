@@ -3,8 +3,16 @@ package ru.bruce.dispatcherinbox
 import android.content.Intent
 import java.io.File
 import androidx.test.core.app.ActivityScenario
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.test.SemanticsMatcher
+import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsSelected
+import androidx.compose.ui.test.hasClickAction
+import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createEmptyComposeRule
 import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollToIndex
 import androidx.test.platform.app.InstrumentationRegistry
 import androidx.test.uiautomator.By
@@ -12,6 +20,7 @@ import androidx.test.uiautomator.UiDevice
 import androidx.test.uiautomator.Until
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.withTimeout
 import org.junit.Assert.*
 import org.junit.Test
 import org.junit.Rule
@@ -24,9 +33,11 @@ class QueueArchiveUiTest {
     @get:Rule val compose = createEmptyComposeRule()
     @Test fun archiveOnlyConfirmedSentEntriesAndRestoreThemFromTheQueue() = runBlocking<Unit> {
         val instrumentation = InstrumentationRegistry.getInstrumentation()
+        val device = UiDevice.getInstance(instrumentation)
+        org.junit.Assume.assumeTrue("Сценарий с тестовыми записями запускается только на эмуляторе",
+            device.executeShellCommand("getprop ro.kernel.qemu").trim() == "1")
         val context = instrumentation.targetContext
         val container = (context.applicationContext as DispatcherApplication).container
-        val device = UiDevice.getInstance(instrumentation)
         val previousSettings = container.settingsRepository.settings.first()
         container.settingsRepository.setAutoSync(false)
         container.settingsRepository.setDriveAccount("test@example.invalid")
@@ -34,9 +45,9 @@ class QueueArchiveUiTest {
         val now = System.currentTimeMillis()
         val existing = container.dao.observeAll().first()
         val existingConfirmed = existing.filter { it.item.archivedAt == null && it.item.status == InboxStatus.SYNCED && it.item.syncedAt != null }
-        val existingArchivedCount = existing.count { it.item.archivedAt != null }
+        val existingArchivedIds = existing.filter { it.item.archivedAt != null }.map { it.item.id }.toSet()
         val sentCount = existingConfirmed.size + 1
-        val archiveCountAfterCleanup = existingArchivedCount + sentCount
+        val archiveCountAfterCleanup = existingArchivedIds.size + sentCount
         val entries = listOf(
             Triple("sent", InboxStatus.SYNCED, now + 4),
             Triple("waiting", InboxStatus.QUEUED, null),
@@ -65,9 +76,39 @@ class QueueArchiveUiTest {
         )
         try {
             ActivityScenario.launch<MainActivity>(Intent(context, MainActivity::class.java)).use { scenario ->
-                assertTrue(device.wait(Until.hasObject(By.text("Очередь")), 10000))
-                device.findObjects(By.text("Очередь")).last().click()
-                assertTrue(device.wait(Until.hasObject(By.text("Очистить отправленные ($sentCount)")), 10000))
+                // Заголовок очереди и нижняя вкладка называются одинаково.
+                val queueTab = hasText("Очередь") and hasClickAction() and
+                    SemanticsMatcher.keyIsDefined(SemanticsProperties.Selected)
+                compose.onNode(queueTab).assertIsDisplayed().performClick()
+                compose.onNode(queueTab).assertIsSelected()
+                compose.onNodeWithText("Последние локальные записи").assertIsDisplayed()
+
+                suspend fun awaitExactCount(label: String, expected: Int, phase: String, timeoutMs: Long) {
+                    val text = "$label ($expected)"
+                    val action = hasText(text) and hasClickAction()
+                    runCatching {
+                        compose.waitUntil(timeoutMs) { compose.onAllNodes(action).fetchSemanticsNodes().size == 1 }
+                        compose.onNode(action).assertIsDisplayed()
+                    }.exceptionOrNull()?.let { failure ->
+                        val shown = compose.onAllNodes(hasText(label, substring = true) and hasClickAction())
+                            .fetchSemanticsNodes().flatMap { it.config.getOrElse(SemanticsProperties.Text) { emptyList() } }
+                            .joinToString { it.text }
+                        val rows = container.dao.observeAll().first()
+                        val eligible = rows.count { it.item.archivedAt == null && it.item.status == InboxStatus.SYNCED && it.item.syncedAt != null }
+                        val archived = rows.count { it.item.archivedAt != null }
+                        val sent = rows.singleOrNull { it.item.id == "$prefix-sent" }?.item
+                        throw AssertionError("$phase: ожидалось «$text», показано «$shown»; " +
+                            "Room: подтверждено=$eligible, в архиве=$archived, тестовая строка=${sent?.status}, " +
+                            "есть подтверждение=${sent?.syncedAt != null}, в архиве=${sent?.archivedAt != null}", failure)
+                    }
+                }
+                val readyToArchive = container.dao.observeAll().first().filter {
+                    it.item.archivedAt == null && it.item.status == InboxStatus.SYNCED && it.item.syncedAt != null
+                }.map { it.item.id }.toSet()
+                val expectedIds = existingConfirmed.map { it.item.id }.toSet() + "$prefix-sent"
+                assertTrue("Room: подтверждённые записи до архивации; ожидалось=${expectedIds.size}, получено=${readyToArchive.size}",
+                    readyToArchive == expectedIds)
+                awaitExactCount("Очистить отправленные", sentCount, "до архивации", 10000)
                 suspend fun showExactRow(id: String, archived: Boolean): InboxItemEntity {
                     val rows = container.dao.observeAll().first().filter { (it.item.archivedAt != null) == archived }
                     val index = rows.indexOfFirst { it.item.id == id }
@@ -92,13 +133,17 @@ class QueueArchiveUiTest {
                 val evidence = File(context.getExternalFilesDir(null), "catching-evidence").apply { mkdirs() }
                 assertTrue(device.takeScreenshot(File(evidence, "queue-types-and-delivery-status.png")))
 
-                device.findObject(By.text("Очистить отправленные ($sentCount)")).click()
-                assertTrue(device.wait(Until.hasObject(By.text("Скрыть отправленные из очереди?")), 3000))
-                device.findObject(By.text("В архив")).click()
-                assertTrue(device.wait(Until.hasObject(By.text("Архив ($archiveCountAfterCleanup)")), 5000))
+                compose.onNode(hasText("Очистить отправленные ($sentCount)") and hasClickAction()).performClick()
+                compose.onNodeWithText("Скрыть отправленные из очереди?").assertIsDisplayed()
+                compose.onNode(hasText("В архив") and hasClickAction()).performClick()
+                awaitExactCount("Архив", archiveCountAfterCleanup, "непосредственно после архивации", 5000)
+                val archivedAfterCleanup = container.dao.observeAll().first().filter { it.item.archivedAt != null }.map { it.item.id }.toSet()
+                assertTrue("В архив должны попасть ровно Drive-подтверждённые записи",
+                    archivedAfterCleanup == existingArchivedIds + expectedIds)
                 scenario.recreate()
-                assertTrue(device.wait(Until.hasObject(By.text("Архив ($archiveCountAfterCleanup)")), 5000))
-                device.findObject(By.text("Архив ($archiveCountAfterCleanup)")).click()
+                awaitExactCount("Архив", archiveCountAfterCleanup, "после пересоздания экрана", 5000)
+                compose.onNode(hasText("Архив ($archiveCountAfterCleanup)") and hasClickAction()).performClick()
+                compose.onNodeWithText("К очереди").assertIsDisplayed()
                 val sent = showExactRow("$prefix-sent", archived = true)
                 assertEquals(InboxStatus.SYNCED, sent.status)
                 assertNotNull(sent.syncedAt)
@@ -109,8 +154,15 @@ class QueueArchiveUiTest {
                 val archivedSent = By.descContains("$prefix-sent. В архиве · Отправлено")
                 checkNotNull(device.wait(Until.findObject(archivedSent), 3000)).click()
                 assertTrue(device.wait(Until.hasObject(By.text("Вернуть в очередь")), 5000))
-                device.findObjects(By.text("Вернуть в очередь")).first().click()
-                assertTrue(device.wait(Until.hasObject(By.text("К очереди")), 5000))
+                compose.onNode(hasText("Вернуть в очередь") and hasClickAction()).performClick()
+                val afterRestore = withTimeout(5000) {
+                    container.dao.observeAll().first { rows ->
+                        rows.any { it.item.id == "$prefix-sent" && it.item.archivedAt == null }
+                    }
+                }
+                val archivedAfterRestore = afterRestore.filter { it.item.archivedAt != null }.map { it.item.id }.toSet()
+                assertTrue("Возврат должен снять архив только с выбранной записи",
+                    archivedAfterRestore == archivedAfterCleanup - "$prefix-sent")
                 entries.forEach { before ->
                     val after = container.dao.getById(before.id)!!.item
                     assertEquals(before.status, after.status)
@@ -123,8 +175,8 @@ class QueueArchiveUiTest {
             entries.forEach { container.dao.deleteById(it.id) }
             container.dao.deleteById(imageId)
             container.dao.deleteById(documentId)
-            container.settingsRepository.setAutoSync(previousSettings.autoSync)
             container.settingsRepository.setDriveAccount(previousSettings.driveAccount)
+            container.settingsRepository.setAutoSync(previousSettings.autoSync)
         }
     }
 }
