@@ -503,7 +503,8 @@ class RecordingLifecycleTest {
             assertNull(container.dao.getById(id))
             assertTrue(ctx.getSharedPreferences("ожидающая-диктовка", 0).edit().putString("id", id)
                 .putString("marker", marker).putString("sha256", digest)
-                .putString("workId", workBeforeStop.id.toString()).putInt("pid", android.os.Process.myPid()).commit())
+                .putString("workId", workBeforeStop.id.toString()).putInt("workAttempts", workBeforeStop.runAttemptCount)
+                .putInt("pid", android.os.Process.myPid()).commit())
         }
     }
 

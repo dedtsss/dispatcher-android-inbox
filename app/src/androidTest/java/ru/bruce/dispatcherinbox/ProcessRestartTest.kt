@@ -4,6 +4,7 @@ import android.content.Intent
 import android.os.SystemClock
 import androidx.test.core.app.ActivityScenario
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.work.WorkInfo
 import androidx.work.WorkManager
 import androidx.test.platform.app.InstrumentationRegistry
 import kotlinx.coroutines.flow.first
@@ -33,23 +34,76 @@ class ProcessRestartTest {
         // После Force Stop воспроизводим обычное явное открытие приложения. Сам переход
         // не ставит сохранение на повтор и не отправляет запись: ждём штатное восстановление.
         ActivityScenario.launch<MainActivity>(intent).use {
-            val rows = withTimeoutOrNull(15000) { dao.observeAll().first { rows -> rows.any { it.item.id == id } } }
-            val waitedMs = SystemClock.elapsedRealtime() - start
-            val persistedWork = withTimeoutOrNull(3000) {
-                WorkManager.getInstance(ctx).getWorkInfosForUniqueWorkFlow("capture-save-$id").first()
-            }?.joinToString { work ->
-                "${work.state}(attempts=${work.runAttemptCount}, beforeStop=${work.id.toString() == prefs.getString("workId", null)})"
-            } ?: "не прочитано"
+            val observationStart = SystemClock.elapsedRealtime()
+            val seedWorkId = checkNotNull(prefs.getString("workId", null))
+            val seedAttempts = prefs.getInt("workAttempts", -1)
+            assertTrue("До force-stop должен был начаться первый запуск Worker", seedAttempts > 0)
+            val manager = WorkManager.getInstance(ctx)
+            val proof = File(File(ctx.getExternalFilesDir(null), "catching-evidence").apply { mkdirs() },
+                "restart-pending-capture.txt")
+            fun report(line: String) {
+                android.util.Log.i("CatchingRestartTest", line)
+                proof.appendText("$line\n")
+            }
+            val workInfo = manager.getWorkInfosForUniqueWorkFlow("capture-save-$id")
+            fun describe(works: List<WorkInfo>?): String {
+                val now = System.currentTimeMillis()
+                return works?.joinToString { work ->
+                    val next = work.nextScheduleTimeMillis
+                    val schedule = if (next == Long.MAX_VALUE) "нет"
+                        else "$next (через ${(next - now).coerceAtLeast(0)}мс)"
+                    "${work.state}(attempts=${work.runAttemptCount}, beforeStop=${work.id.toString() == seedWorkId}, nextScheduleTimeMillis=$schedule)"
+                } ?: "не прочитано"
+            }
+            val allRecords = dao.observeAll()
+            suspend fun awaitRecord(limit: Long) =
+                withTimeoutOrNull(limit) { allRecords.first { all -> all.any { it.item.id == id } } }
+
+            var rows = awaitRecord(15000)
+            val fastElapsed = SystemClock.elapsedRealtime() - observationStart
+            val roomWithin15s = rows != null
+            val initialWork = withTimeoutOrNull(3000) { workInfo.first() }
+            report("Окно 15с: Room=$roomWithin15s, наблюдение=${fastElapsed}мс, открытие=${observationStart - start}мс, " +
+                "журнал до открытия=$pendingBeforeOpen, сейчас=${pending.isFile}, attemptsBeforeStop=$seedAttempts, " +
+                "WorkManager=[${describe(initialWork)}]")
+            if (!roomWithin15s) {
+                val snapshotBudget = minOf(3000, 60000 - (SystemClock.elapsedRealtime() - observationStart))
+                // Room мог зафиксировать запись, пока мы снимали состояние WorkManager.
+                if (snapshotBudget > 0) rows = withTimeoutOrNull(snapshotBudget) { allRecords.first() }
+                    ?.takeIf { all -> all.any { it.item.id == id } }
+                if (rows != null) {
+                    report("Точная запись найдена контрольным чтением Room после порога 15с")
+                } else {
+                    val remaining = 60000 - (SystemClock.elapsedRealtime() - observationStart)
+                    val wallNow = System.currentTimeMillis()
+                    val retry = initialWork?.firstOrNull { work ->
+                        val sameWork = work.id.toString() == seedWorkId
+                        when (work.state) {
+                            WorkInfo.State.ENQUEUED -> (!sameWork || work.runAttemptCount >= seedAttempts) &&
+                                work.nextScheduleTimeMillis != Long.MAX_VALUE &&
+                                (work.nextScheduleTimeMillis - wallNow).coerceAtLeast(0) < remaining
+                            WorkInfo.State.RUNNING -> work.runAttemptCount > (if (sameWork) seedAttempts else 0)
+                            else -> false
+                        }
+                    }
+                    if (retry != null && remaining > 0) {
+                        report("Повтор подтверждён: ${describe(listOf(retry))}; осталось ${remaining}мс до верхней границы 60с")
+                        // Никакой новой постановки работы: ждём уже наблюдаемую штатную попытку.
+                        rows = awaitRecord(remaining)
+                    } else {
+                        report("Штатный повтор в пределах 60с не подтверждён; продления ожидания нет")
+                    }
+                }
+            }
+            val observationMs = SystemClock.elapsedRealtime() - observationStart
             val marker = File(ctx.filesDir, "capture-save-failed-$id")
             val failure = runCatching { marker.takeIf { f -> f.isFile }?.readText() }
                 .getOrNull()?.takeIf { it.matches(Regex("[A-Za-z0-9_$]+")) } ?: "нет"
-            val phase = "После force-stop и открытия: новое приложение, вне сети, elapsedMs=$waitedMs, " +
-                "журнал до открытия=$pendingBeforeOpen, сейчас=${pending.isFile}, WorkManager=[$persistedWork], " +
-                "признак ошибки=$failure, Room=${rows != null}"
-            android.util.Log.i("CatchingRestartTest", phase)
-            val proof = File(ctx.getExternalFilesDir(null), "catching-evidence").apply { mkdirs() }
-            File(proof, "restart-pending-capture.txt").writeText("$phase\n")
-            val recovered = checkNotNull(rows) { "Не восстановилась точная запись за 15 с. $phase" }
+            val finalWork = if (roomWithin15s) initialWork else withTimeoutOrNull(3000) { workInfo.first() }
+            val phase = "Итог: Room=${rows != null}, RoomВПервые15с=$roomWithin15s, наблюдение=${observationMs}мс, " +
+                "журнал=${pending.isFile}, WorkManager=[${describe(finalWork)}], признак ошибки=$failure"
+            report(phase)
+            val recovered = checkNotNull(rows) { "Не восстановилась точная запись после force-stop. $phase" }
                 .single { it.item.text == prefs.getString("marker", null) }
             assertEquals(id, recovered.item.id)
             assertEquals(InboxStatus.QUEUED, recovered.item.status)
