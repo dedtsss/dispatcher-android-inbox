@@ -30,6 +30,11 @@ on:
         required: false
         default: false
         type: boolean
+      restart_only:
+        description: Только перезапуск после Stop на новом AVD из отдельной ветки qa/catching-restart-*, без release
+        required: false
+        default: false
+        type: boolean
       publish_release_artifact:
         description: Явно опубликовать подписанный APK на 30 дней после успешного Android QA
         required: false
@@ -42,7 +47,7 @@ permissions:
 
 jobs:
   build-and-device:
-    if: inputs.apk_run_id == '' && inputs.visual_apk_run_id == '' && inputs.diagnostic_run_id == ''
+    if: inputs.restart_only != true && inputs.apk_run_id == '' && inputs.visual_apk_run_id == '' && inputs.diagnostic_run_id == ''
     name: Тесты, подписанный release APK и Android device QA
     runs-on: ubuntu-latest
     steps:
@@ -371,9 +376,59 @@ jobs:
           name: исторические-APK
           path: history-apk/
           retention-days: 1
+  restart-only:
+    if: github.event_name == 'workflow_dispatch' && inputs.restart_only == true
+    name: Целевая проверка перезапуска Catching (только debug)
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - name: Проверить отдельную ветку диагностики
+        run: |
+          case "$GITHUB_REF" in
+            refs/heads/qa/catching-restart-*) ;;
+            *) echo 'Укажите отдельную ветку qa/catching-restart-*'; exit 1 ;;
+          esac
+      - name: Получить исходники
+        uses: actions/checkout@v4
+      - name: Подготовить JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+      - name: Подготовить Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          cache-read-only: true
+      - name: Подготовить Android SDK
+        uses: android-actions/setup-android@v4
+      - name: Установить Android SDK 36
+        run: sdkmanager "platforms;android-36" "build-tools;35.0.0"
+      - name: Собрать только debug-приложение и APK сценария
+        run: ./gradlew assembleDebug assembleDebugAndroidTest --stacktrace
+      - name: Разрешить KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - name: Проверить принятую диктовку через force-stop и обычное открытие
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 35
+          arch: x86_64
+          profile: pixel_2
+          script: scripts/ci/check-capture-restart-only.sh
+      - name: Сохранить только результаты двух проверок
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: catching-restart-only-proof
+          path: restart-only-evidence/
+          if-no-files-found: warn
+          retention-days: 1
+
   device-replay:
     name: Локальное сохранение, Share и системный ассистент на Android
-    if: inputs.apk_run_id != ''
+    if: inputs.restart_only != true && inputs.apk_run_id != ''
     runs-on: ubuntu-latest
     steps:
       - name: Получить сценарии обновления
@@ -481,7 +536,7 @@ jobs:
           retention-days: 1
 
   visual-release:
-    if: inputs.visual_apk_run_id != ''
+    if: inputs.restart_only != true && inputs.visual_apk_run_id != ''
     name: Снимки точного проверенного release APK без пересборки
     runs-on: ubuntu-latest
     steps:
@@ -537,7 +592,7 @@ jobs:
           retention-days: 1
 
   diagnostic:
-    if: inputs.diagnostic_run_id != ''
+    if: inputs.restart_only != true && inputs.diagnostic_run_id != ''
     name: Диагностика прежнего CI без пересборки
     runs-on: ubuntu-latest
     timeout-minutes: 5
