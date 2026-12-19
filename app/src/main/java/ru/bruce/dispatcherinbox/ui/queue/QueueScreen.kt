@@ -66,48 +66,57 @@ fun QueueScreen(viewModel: QueueViewModel) {
     val context = androidx.compose.ui.platform.LocalContext.current
     val connect = { context.startActivity(android.content.Intent(context, ru.bruce.dispatcherinbox.drive.DriveConnectActivity::class.java)) }
     val entries by viewModel.items.collectAsStateWithLifecycle()
-    var showArchived by rememberSaveable { mutableStateOf(false) }
-    var confirmArchive by rememberSaveable { mutableStateOf(false) }
-    val visible = entries.filter { (it.item.archivedAt != null) == showArchived }
+    var selected by rememberSaveable { mutableStateOf(false) }
+    var clearIds by androidx.compose.runtime.remember { mutableStateOf<List<String>?>(null) }
+    var showUnverified by rememberSaveable { mutableStateOf(false) }
+    val sections = entries.groupBy { deliverySection(it.item.status, it.item.archivedAt != null, it.confirmed) }
+    val pending = sections[DeliverySection.PENDING].orEmpty()
+    val sent = sections[DeliverySection.SENT].orEmpty()
+    val unverified = sections[DeliverySection.UNVERIFIED].orEmpty()
+    val reviewing = !selected && showUnverified && unverified.isNotEmpty()
+    val visible = if (selected) sent else if (reviewing) unverified else pending
     val listState = rememberLazyListState()
-    LaunchedEffect(showArchived) { listState.scrollToItem(0) }
-    val sentCount = entries.count { it.item.archivedAt == null && it.item.status == InboxStatus.SYNCED && it.item.syncedAt != null }
+    LaunchedEffect(Unit) { viewModel.expireDelivered() }
+    LaunchedEffect(selected, reviewing) { listState.scrollToItem(0) }
     Column(Modifier.fillMaxSize().padding(horizontal = 16.dp, vertical = 12.dp)) {
-        Text("Очередь", style = MaterialTheme.typography.headlineSmall)
-        Text(
-            "Последние локальные записи",
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            modifier = Modifier.padding(bottom = 12.dp),
-        )
-        OutlinedButton(onClick = { showArchived = !showArchived }, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) {
-                Icon(if (showArchived) Icons.Default.Undo else Icons.Default.Archive, contentDescription = null)
-                Text(if (showArchived) "К очереди" else "Архив (${entries.count { it.item.archivedAt != null }})")
+        Text("Очередь доставки", style = MaterialTheme.typography.headlineSmall)
+        Row(Modifier.fillMaxWidth().padding(top = 12.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            listOf(false to "В очереди (${pending.size})", true to "Отправлено (${sent.size})").forEach { (tab, title) ->
+                androidx.compose.material3.FilterChip(selected = selected == tab, onClick = { selected = tab; showUnverified = false },
+                    modifier = Modifier.weight(1f).heightIn(min = 48.dp), label = { Text(title) })
+            }
         }
-        if (!showArchived && sentCount > 0) TextButton(onClick = { confirmArchive = true }, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) {
-                Text("Очистить отправленные ($sentCount)")
+        if (!selected && unverified.isNotEmpty()) TextButton(onClick = { showUnverified = !showUnverified }) {
+            Text(if (reviewing) "Назад к очереди" else "Без подтверждения (${unverified.size})")
         }
+        if (reviewing) Text("У этих старых записей нет полного подтверждения Drive. Автоматически повторно не отправляются.",
+            style = MaterialTheme.typography.bodySmall)
+        if (selected) {
+            Text("Подтверждённые записи видны 7 дней после отправки.", style = MaterialTheme.typography.bodySmall)
+            if (sent.isNotEmpty()) TextButton(onClick = { clearIds = sent.map { it.item.id } },
+                modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) { Text("Очистить отправленные") }
+        }
+        androidx.compose.material3.HorizontalDivider(Modifier.padding(top = 12.dp, bottom = 16.dp))
         if (visible.isEmpty()) {
-            Text(
-                if (showArchived) "Архив пуст" else "Здесь пока пусто",
-                style = MaterialTheme.typography.bodyLarge,
-                modifier = Modifier.padding(top = 40.dp),
-            )
+            Text(if (selected) "Недавних отправок нет" else "Очередь пуста", style = MaterialTheme.typography.titleMedium)
+            Text(if (selected) "Здесь появятся записи, полностью принятые Drive." else "Ожидающие отправки записи появятся здесь.",
+                modifier = Modifier.padding(top = 6.dp), style = MaterialTheme.typography.bodyMedium)
         } else {
-            LazyColumn(modifier = Modifier.testTag("queue-list"), state = listState, verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                items(visible, key = { it.item.id }) { entry ->
-                    QueueCard(entry, settings.driveAccount.isNotBlank(), connect, viewModel::retry, viewModel::delete,
-                        showArchived, viewModel::restoreArchived)
+            LazyColumn(modifier = Modifier.testTag("queue-list"), state = listState, verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                items(visible, key = { it.item.id }) { row ->
+                    QueueCard(InboxItemWithAttachments(row.item, row.attachments), settings.driveAccount.isNotBlank(), connect,
+                        viewModel::retry, viewModel::delete, row.confirmed)
                 }
             }
         }
     }
-    if (confirmArchive) AlertDialog(
-        onDismissRequest = { confirmArchive = false },
-        title = { Text("Скрыть отправленные из очереди?") },
-        text = { Text("Будут перемещены в архив только $sentCount записей, у которых Drive подтвердил отправку. История и локальные оригиналы сохранятся; незавершённые и ошибочные записи не изменятся.") },
-        confirmButton = { TextButton(onClick = { confirmArchive = false; viewModel.archiveConfirmed() }) { Text("В архив") } },
-        dismissButton = { TextButton(onClick = { confirmArchive = false }) { Text("Отмена") } },
-    )
+    clearIds?.let { ids -> AlertDialog(
+        onDismissRequest = { clearIds = null }, title = { Text("Очистить список отправленных?") },
+        text = { Text("Убрать из списка: ${ids.size}. Подтверждения доставки и файлы сохранятся. Очередь и Google Drive не изменятся.") },
+        confirmButton = { TextButton(onClick = { clearIds = null; viewModel.clearDelivered(ids) }) { Text("Очистить список") } },
+        dismissButton = { TextButton(onClick = { clearIds = null }) { Text("Отмена") } },
+    ) }
+
 }
 
 @Composable
@@ -117,11 +126,11 @@ private fun QueueCard(
     onConnect: () -> Unit,
     onRetry: (String) -> Unit,
     onDelete: (String) -> Unit,
-    archived: Boolean,
-    onRestore: (String) -> Unit,
+    confirmed: Boolean,
 ) {
     val item = entry.item
     val delivery = ru.bruce.dispatcherinbox.ui.deliveryStatus(item.status, driveConnected)
+    val label = if (item.status == InboxStatus.SYNCED && !confirmed) "Нет подтверждения всех частей" else delivery.label
     var expanded by rememberSaveable(item.id) { mutableStateOf(false) }
     var confirmDelete by rememberSaveable(item.id) { mutableStateOf(false) }
     val summary = item.text?.takeIf { it.isNotBlank() }
@@ -145,7 +154,7 @@ private fun QueueCard(
                     .testTag("queue-header-${item.id}")
                     .semantics {
                         contentDescription = "${typeDescriptions.joinToString()}. $summary. " +
-                            (if (archived) "В архиве · " else "") + delivery.label
+                            label
                     }
                     .clickable(role = Role.Button, onClickLabel = if (expanded) "Свернуть запись" else "Подробности записи") { expanded = !expanded }
                     .padding(horizontal = 12.dp, vertical = 10.dp),
@@ -162,19 +171,19 @@ private fun QueueCard(
                     style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
                     val statusIcon = when (item.status) {
-                        InboxStatus.SYNCED -> Icons.Default.Done
+                        InboxStatus.SYNCED -> if (confirmed) Icons.Default.Done else Icons.Default.Warning
                         InboxStatus.SYNCING -> Icons.Default.Sync
                         InboxStatus.ERROR -> Icons.Default.Warning
                         else -> Icons.Default.Schedule
                     }
                     val statusColor = when (item.status) {
-                        InboxStatus.SYNCED -> androidx.compose.ui.graphics.Color(0xFF82D8A2)
+                        InboxStatus.SYNCED -> if (confirmed) androidx.compose.ui.graphics.Color(0xFF82D8A2) else MaterialTheme.colorScheme.error
                         InboxStatus.ERROR -> MaterialTheme.colorScheme.error
                         InboxStatus.SYNCING -> androidx.compose.ui.graphics.Color(0xFFC2A9F6)
                         else -> androidx.compose.ui.graphics.Color(0xFFF2C56D)
                     }
                     Icon(statusIcon, contentDescription = null, tint = statusColor, modifier = Modifier.size(16.dp))
-                    Text(if (archived) "В архиве · ${delivery.label}" else delivery.label, style = MaterialTheme.typography.labelMedium, color = statusColor)
+                    Text(label, style = MaterialTheme.typography.labelMedium, color = statusColor)
                 }
                 item.lastError?.takeIf { item.status == InboxStatus.ERROR }?.let {
                     Text(it, maxLines = 1, overflow = TextOverflow.Ellipsis,
@@ -195,17 +204,10 @@ private fun QueueCard(
                 item.lastAttemptAt?.let { Text("Последняя попытка: ${formatTime(it)}", style = MaterialTheme.typography.bodySmall) }
                 if (item.retryCount > 0) Text("Неудачных попыток: ${item.retryCount}", style = MaterialTheme.typography.bodySmall)
                 item.lastError?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) }
-                item.syncedAt?.let { Text("Загрузка подтверждена: ${formatTime(it)}", style = MaterialTheme.typography.bodySmall) }
+                item.syncedAt?.takeIf { confirmed }?.let { Text("Загрузка подтверждена: ${formatTime(it)}", style = MaterialTheme.typography.bodySmall) }
                 item.originalsDeletedAt?.let { Text("Локальные копии файлов очищены: ${formatTime(it)}. Метаданные сохранены.",
                     style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
-                if (archived) {
-                    TextButton(
-                        onClick = { onRestore(item.id) },
-                        modifier = Modifier.heightIn(min = 48.dp).testTag("queue-restore-${item.id}"),
-                    ) {
-                        Icon(Icons.Default.Undo, contentDescription = null); Text("Вернуть в очередь")
-                    }
-                } else if (item.status == InboxStatus.ERROR || item.status == InboxStatus.QUEUED) {
+                if (item.status == InboxStatus.ERROR || item.status == InboxStatus.QUEUED) {
                     OutlinedButton(colors = androidx.compose.material3.ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.onSurface),
                         onClick = { if (delivery.waitingForDrive) onConnect() else onRetry(item.id) }, modifier = Modifier.heightIn(min = 48.dp)) {
                         Icon(Icons.Default.Refresh, contentDescription = null)
@@ -225,7 +227,7 @@ private fun QueueCard(
     if (confirmDelete) AlertDialog(
         onDismissRequest = { confirmDelete = false },
         title = { Text("Удалить запись с телефона?") },
-        text = { Text(if (item.status == InboxStatus.SYNCED)
+        text = { Text(if (confirmed)
             "Запись и оставшиеся локальные оригиналы будут удалены с телефона. Файлы в Google Drive не удаляются."
             else "Отправка полного состава записи в Drive не подтверждена. Запись и её локальные оригиналы будут удалены без возможности восстановления из Catching.") },
         confirmButton = { TextButton(onClick = { confirmDelete = false; if (item.status != InboxStatus.SYNCING) onDelete(item.id) },

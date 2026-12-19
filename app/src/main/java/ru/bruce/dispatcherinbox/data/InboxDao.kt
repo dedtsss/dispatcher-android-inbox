@@ -6,6 +6,26 @@ import androidx.room.Query
 import androidx.room.Transaction
 import kotlinx.coroutines.flow.Flow
 
+// syncedAt фиксируется QueueDrainer только после проверки DriveGateway размера и MD5
+// каждой части. Зарезервированные номера сами по себе не доказывают доставку.
+// Привязываем подтверждённый итог к тому же аккаунту и полному составу.
+internal const val RECEIPT = """
+    i.status = 'synced' AND i.syncedAt > 0 AND trim(i.remoteId) <> '' AND EXISTS (
+      SELECT 1 FROM drive_checkpoints r WHERE r.remoteId = i.remoteId AND instr(r.`key`, '/') > 1
+      AND (i.text IS NOT NULL OR EXISTS (SELECT 1 FROM inbox_attachments a WHERE a.itemId=i.id))
+      AND r.`key` = substr(r.`key`, 1, instr(r.`key`, '/')) || CASE
+        WHEN (i.text IS NOT NULL) + (SELECT count(*) FROM inbox_attachments a WHERE a.itemId=i.id) > 1
+          THEN 'event/' || i.id
+        ELSE 'item/' || i.id || '/' || COALESCE((SELECT a.id FROM inbox_attachments a WHERE a.itemId=i.id LIMIT 1), 'text') END
+      AND (i.text IS NULL OR EXISTS (SELECT 1 FROM drive_checkpoints t WHERE
+        t.`key`=substr(r.`key`, 1, instr(r.`key`, '/')) || 'item/' || i.id || '/text' AND trim(t.remoteId) <> ''))
+      AND NOT EXISTS (SELECT 1 FROM inbox_attachments a WHERE a.itemId=i.id AND NOT EXISTS (
+        SELECT 1 FROM drive_checkpoints p WHERE p.`key`=substr(r.`key`, 1, instr(r.`key`, '/')) || 'item/' || i.id || '/' || a.id
+        AND trim(p.remoteId) <> ''))
+    )
+"""
+internal const val CLEARED_UPDATE = "UPDATE inbox_items SET archivedAt=:at WHERE archivedAt IS NULL AND id IN (SELECT i.id FROM inbox_items i WHERE " + RECEIPT + ")"
+
 @Dao
 interface InboxDao {
     @Query("SELECT remoteId FROM drive_checkpoints WHERE `key` = :key")
@@ -33,11 +53,22 @@ interface InboxDao {
     @Query("SELECT * FROM inbox_items ORDER BY createdAt DESC")
     fun observeAll(): Flow<List<InboxItemWithAttachments>>
 
-    @Query("UPDATE inbox_items SET archivedAt = :at, updatedAt = :at WHERE status = 'synced' AND syncedAt IS NOT NULL AND archivedAt IS NULL")
-    suspend fun archiveAllConfirmed(at: Long): Int
+    @Transaction
+    @Query("SELECT i.*, CASE WHEN " + RECEIPT + " THEN 1 ELSE 0 END AS confirmed FROM inbox_items i ORDER BY createdAt DESC")
+    fun observeDelivery(): Flow<List<DeliveryEntry>>
 
-    @Query("UPDATE inbox_items SET archivedAt = NULL, updatedAt = :at WHERE id = :id AND status = 'synced' AND archivedAt IS NOT NULL")
-    suspend fun restoreArchived(id: String, at: Long): Int
+    @Query(CLEARED_UPDATE + " AND syncedAt <= :cutoff")
+    suspend fun hideExpiredReceipts(at: Long, cutoff: Long): Int
+
+    @Query(CLEARED_UPDATE + " AND id IN (:ids)")
+    suspend fun hideReceipts(ids: List<String>, at: Long): Int
+
+    @Transaction
+    suspend fun hideSelectedReceipts(ids: List<String>, at: Long): Int {
+        var count = 0
+        for (page in ids.distinct().chunked(300)) count += hideReceipts(page, at)
+        return count
+    }
 
     @Transaction
     @Query("SELECT * FROM inbox_items WHERE status IN ('queued', 'error') ORDER BY createdAt ASC")

@@ -62,12 +62,16 @@ class SyncReliabilityTest {
             val status = listOf(InboxStatus.QUEUED, InboxStatus.SYNCING, InboxStatus.ERROR)[index]
             dao.insertItem(item(id, status).copy(syncedAt = null))
         }
-        assertEquals(1, repo.archiveConfirmed())
+        assertEquals(0, repo.clearDelivered(listOf(archivedId)))
+        for ((key, remote) in listOf("event/$archivedId" to "confirmed-remote", "item/$archivedId/text" to "confirmed-text", "item/$archivedId/$archivedId-a" to "confirmed-file")) {
+            dao.putDriveId(ru.bruce.dispatcherinbox.drive.DriveCheckpoint("reliability@example.test/$key", remote))
+        }
+        assertEquals(1, repo.clearDelivered(protectedIds + archivedId))
         assertNotNull(dao.getById(archivedId)!!.item.archivedAt)
         protectedIds.forEach { id -> assertNull("Очистка затронула $id", dao.getById(id)!!.item.archivedAt) }
         assertArrayEquals(byteArrayOf(9, 8, 7), archivedOriginal.readBytes())
-        repo.restoreArchived(archivedId)
-        assertNull(dao.getById(archivedId)!!.item.archivedAt)
+        assertEquals(0, repo.clearDelivered(listOf(archivedId)))
+        assertNotNull(dao.getById(archivedId)!!.item.archivedAt)
         assertArrayEquals(byteArrayOf(9, 8, 7), archivedOriginal.readBytes())
         // Эти queued/error fixtures проверяют защиту архивации. Удаляем их
         // до отдельного сценария автосинхронизации, чтобы worker видел ровно

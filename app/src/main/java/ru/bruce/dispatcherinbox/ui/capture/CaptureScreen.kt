@@ -76,6 +76,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.draw.alpha
@@ -106,6 +107,7 @@ fun CaptureScreen(
     compact: Boolean = false,
     onOpenApp: () -> Unit = {},
     onOpenSettings: () -> Unit = {},
+    onScreenshot: (() -> Unit)? = null,
 ) {
     val state by viewModel.state.collectAsStateWithLifecycle()
     val originalLogo = painterResource(R.drawable.catching_logo)
@@ -203,7 +205,10 @@ fun CaptureScreen(
                     else -> state.statusMessage.orEmpty()
                 }
                 val messageAlpha by animateFloatAsState(if (message.isBlank()) 0f else 1f, tween(180), label = "capture-status-fade")
-                if (state.isRecording) OutlinedButton(onClick = viewModel::cancelRecording) { Text("Отменить запись") }
+                if (state.isRecording) Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    OutlinedButton(onClick = viewModel::cancelRecording) { Text("Отменить запись") }
+                    if (state.isError) Text(message, color = MaterialTheme.colorScheme.error)
+                }
                 else Text(message, modifier = Modifier.alpha(messageAlpha), style = MaterialTheme.typography.bodyMedium,
                     fontWeight = if (state.localCommitted || state.handedOff) FontWeight.Bold else FontWeight.Normal,
                     color = if (state.isError) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface)
@@ -222,6 +227,12 @@ fun CaptureScreen(
                 modifier = Modifier.weight(1f)) { Icon(if (compact && textExpanded) Icons.Default.Mic else Icons.Default.Keyboard, null, Modifier.size(18.dp)); Spacer(Modifier.width(6.dp)); Text(if (compact && textExpanded) "Голос" else "Текст") }
             OutlinedButton(colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.onSurface), onClick = { viewModel.beginFileSelection(); filePicker.launch("*/*") }, enabled = !state.isBusy && (!compact || !confirmed),
                 modifier = Modifier.weight(1f)) { Icon(Icons.Default.AttachFile, null, Modifier.size(18.dp)); Spacer(Modifier.width(6.dp)); Text("Файл") }
+        }
+        onScreenshot?.let { take ->
+            OutlinedButton(onClick = take, enabled = !state.isBusy && !confirmed,
+                modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) {
+                Icon(Icons.Default.Image, null); Spacer(Modifier.width(8.dp)); Text("Снимок экрана")
+            }
         }
         } else {
         Row(Modifier.fillMaxWidth().padding(vertical = 8.dp), horizontalArrangement = Arrangement.spacedBy(16.dp)) {
@@ -348,7 +359,7 @@ private fun FullscreenVoiceControl(state: CaptureUiState, shortScreen: Boolean, 
                     }
                 }
             }
-            RecordingLevelIndicator(state.recordingLevels, state.recordingAmplitude, state.isRecording, accent,
+            RecordingLevelIndicator(state.measuredAtMs, state.recordingAmplitude, state.isRecording, accent,
                 Modifier.fillMaxWidth(0.82f).height(if (shortScreen) 40.dp else 64.dp), barWidth = 3.dp)
             // Место таймера постоянно: старт и остановка не сдвигают основные действия.
             Box(Modifier.height(28.dp), contentAlignment = Alignment.Center) {
@@ -404,7 +415,8 @@ private fun VoiceControl(state: CaptureUiState, compact: Boolean, canRecordAgain
         }
         Text(if (state.isRecording) "%02d:%02d".format(state.recordingSeconds / 60, state.recordingSeconds % 60) else "Голос",
             style = MaterialTheme.typography.titleMedium)
-        RecordingLevelIndicator(state.recordingLevels, amplitude, state.isRecording, primary)
+        RecordingLevelIndicator(state.measuredAtMs, amplitude, state.isRecording, primary,
+            Modifier.fillMaxWidth(0.94f).height(60.dp), barWidth = 3.dp)
 
     }
 }
@@ -420,7 +432,20 @@ private fun AttachmentCard(draft: AttachmentDraft, onRemove: () -> Unit) {
             modifier = Modifier.padding(start = 13.dp, top = 10.dp, bottom = 10.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Icon(
+            val thumb by androidx.compose.runtime.produceState<android.graphics.Bitmap?>(null, draft.id) {
+                if (draft.mimeType == "image/png" && draft.originalName == "Снимок-экрана.png") value =
+                    kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                        val opts = android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                        android.graphics.BitmapFactory.decodeFile(draft.localPath, opts)
+                        var sample = 1
+                        while (maxOf(opts.outWidth, opts.outHeight) / sample > 240) sample *= 2
+                        opts.inJustDecodeBounds = false; opts.inSampleSize = sample
+                        android.graphics.BitmapFactory.decodeFile(draft.localPath, opts)
+                    }
+            }
+            val preview = thumb
+            if (preview != null) Image(preview.asImageBitmap(), "Предпросмотр снимка", Modifier.size(72.dp))
+            else Icon(
                 attachmentIcon(draft.mimeType),
                 contentDescription = null,
                 tint = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -593,10 +618,20 @@ private fun formatTime(timestamp: Long): String = journalTimeFormatter.format(In
 
 @Composable
 private fun RecordingLevelIndicator(
-    history: List<Float>, level: Float, recording: Boolean, color: Color,
+    measuredAtMs: Long, level: Float, recording: Boolean, color: Color,
     modifier: Modifier = Modifier.width(120.dp).height(24.dp),
     barWidth: androidx.compose.ui.unit.Dp = 2.dp,
 ) {
+    val ribbon = remember(recording) { WaveRibbon() }
+    val observed by androidx.compose.runtime.rememberUpdatedState(measuredAtMs to level)
+    var frame by remember(recording) { androidx.compose.runtime.mutableLongStateOf(0L) }
+    LaunchedEffect(recording) {
+        if (recording) while (true) androidx.compose.runtime.withFrameNanos {
+            val now = android.os.SystemClock.uptimeMillis()
+            ribbon.frame(now, observed.first, observed.second)
+            frame = now
+        }
+    }
     Canvas(modifier.semantics {
         contentDescription = "Уровень микрофона"
         stateDescription = if (recording) "Запись · ${(level * 100).toInt()}%" else "Запись остановлена"
@@ -604,7 +639,8 @@ private fun RecordingLevelIndicator(
         val slot = size.width / RecordingLevelMeter.HISTORY_SIZE
         drawLine(color.copy(alpha = 0.2f), androidx.compose.ui.geometry.Offset(0f, size.height / 2),
             androidx.compose.ui.geometry.Offset(size.width, size.height / 2), strokeWidth = 1.dp.toPx())
-        if (recording) history.forEachIndexed { index, value ->
+        if (recording && frame > 0) repeat(RecordingLevelMeter.HISTORY_SIZE) { index ->
+            val value = ribbon.height(index)
             if (value > 0f) {
                 val height = (value.coerceIn(0f, 1f) * size.height * 0.92f).coerceAtLeast(1.dp.toPx())
                 drawRoundRect(color.copy(alpha = 0.85f),
