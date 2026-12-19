@@ -490,6 +490,11 @@ class RecordingLifecycleTest {
             }
             panel.onActivity { model.stopRecordingAndSave(); model.stopRecordingAndSave() }
             withTimeout(10000) { entered.await() }
+            val workBeforeStop = withTimeout(5000) {
+                androidx.work.WorkManager.getInstance(ctx).getWorkInfosForUniqueWorkFlow("capture-save-$id")
+                    .first { works -> works.any { it.state == androidx.work.WorkInfo.State.RUNNING } }
+                    .single { it.state == androidx.work.WorkInfo.State.RUNNING }
+            }
             val payload = CaptureOutbox.read(CaptureOutbox.pending(ctx, "assistant", id))
             val bytes = File(payload.getJSONArray("attachments").getJSONObject(0).getString("path")).readBytes()
             assertTrue(bytes.isNotEmpty())
@@ -497,7 +502,9 @@ class RecordingLifecycleTest {
             assertTrue(device.wait(Until.gone(By.desc("Закрыть ассистент")), 5000))
             assertNull(container.dao.getById(id))
             assertTrue(ctx.getSharedPreferences("ожидающая-диктовка", 0).edit().putString("id", id)
-                .putString("marker", marker).putString("sha256", digest).putInt("pid", android.os.Process.myPid()).commit())
+                .putString("marker", marker).putString("sha256", digest)
+                .putString("workId", workBeforeStop.id.toString()).putInt("workAttempts", workBeforeStop.runAttemptCount)
+                .putInt("pid", android.os.Process.myPid()).commit())
         }
     }
 
