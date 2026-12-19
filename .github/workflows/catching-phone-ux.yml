@@ -1,4 +1,4 @@
-name: CatCatching · адресная проверка очереди, волны и снимка
+name: CatCatching · повтор только двух диагностических сценариев
 on:
   push:
     branches: [qa/catching-phone-ux]
@@ -21,8 +21,7 @@ jobs:
       - run: sdkmanager 'platforms;android-36' 'build-tools;35.0.0'
       - name: Собрать отладочную версию и проверить часть логики
         run: |
-          python3 scripts/phone-ux/check-receipts.py
-          ./gradlew :app:testDebugUnitTest --tests '*RecordingLevelMeterTest' :app:assembleDebug :app:assembleDebugAndroidTest --stacktrace
+          ./gradlew :app:assembleDebug :app:assembleDebugAndroidTest --stacktrace
       - name: Разрешить KVM на одноразовом runner
         run: |
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
@@ -39,12 +38,19 @@ jobs:
             adb install app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
             adb shell pm grant ru.bruce.dispatcherinbox android.permission.RECORD_AUDIO
             adb shell pm grant ru.bruce.dispatcherinbox android.permission.POST_NOTIFICATIONS
-            adb shell am instrument -w -e class ru.bruce.dispatcherinbox.QueueArchiveUiTest,ru.bruce.dispatcherinbox.RecordingLevelUiTest,ru.bruce.dispatcherinbox.ScreenshotDraftTest,ru.bruce.dispatcherinbox.SyncReliabilityTest,ru.bruce.dispatcherinbox.RecordingLifecycleTest#cancelKeepsTextCreatesNoQueueRowAndOldNotificationCannotCancelNextRecording,ru.bruce.dispatcherinbox.RecordingLifecycleTest#voiceAndOptionalFileSurviveRecreateScreenOffAndHandoffBeforeSlowCommit ru.bruce.dispatcherinbox.test/androidx.test.runner.AndroidJUnitRunner | tee catching-ux-targets.txt
-            grep -F 'OK (6 tests)' catching-ux-targets.txt
+            scripts/ci/prepare-android-offline.sh catching-phase-offline.txt
+            adb shell am force-stop ru.bruce.dispatcherinbox
+            timeout 150s adb shell am instrument -w -e class ru.bruce.dispatcherinbox.RecordingLifecycleTest#voiceAndOptionalFileSurviveRecreateScreenOffAndHandoffBeforeSlowCommit ru.bruce.dispatcherinbox.test/androidx.test.runner.AndroidJUnitRunner | tee catching-voice-phase.txt
+            adb pull /sdcard/Android/data/ru.bruce.dispatcherinbox/files/catching-evidence/lifecycle-phases.txt catching-lifecycle-phases.txt || true
+            adb logcat -d -s CatchingLifecyclePhase:I > catching-lifecycle-logcat.txt
+            adb shell am force-stop ru.bruce.dispatcherinbox
+            timeout 150s adb shell am instrument -w -e class ru.bruce.dispatcherinbox.SyncReliabilityTest ru.bruce.dispatcherinbox.test/androidx.test.runner.AndroidJUnitRunner | tee catching-sync-phase.txt
+            grep -F 'OK (1 test)' catching-voice-phase.txt
+            grep -F 'OK (1 test)' catching-sync-phase.txt
       - uses: actions/upload-artifact@v4
         if: always()
         with:
           name: catching-ux-targets
-          path: catching-ux-targets.txt
+          path: 'catching-*.txt'
           if-no-files-found: ignore
           retention-days: 1
