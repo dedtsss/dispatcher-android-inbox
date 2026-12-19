@@ -156,19 +156,18 @@ jobs:
             adb shell pm grant ru.bruce.dispatcherinbox android.permission.RECORD_AUDIO
             adb shell pm grant ru.bruce.dispatcherinbox android.permission.POST_NOTIFICATIONS
             scripts/ci/prepare-android-offline.sh connectivity-offline.txt
-            timeout 360s adb shell am instrument -w -e class ru.bruce.dispatcherinbox.DriveConnectionTest,ru.bruce.dispatcherinbox.CaptureIntegrationTest,ru.bruce.dispatcherinbox.AssistantIntegrationTest,ru.bruce.dispatcherinbox.LocalCommitUiTest,ru.bruce.dispatcherinbox.QueueArchiveUiTest,ru.bruce.dispatcherinbox.AssistantSurfaceUiTest,ru.bruce.dispatcherinbox.RecordingLevelUiTest,ru.bruce.dispatcherinbox.TabTransitionTest,ru.bruce.dispatcherinbox.UpdateRecoveryTest,ru.bruce.dispatcherinbox.UpdateResultRecoveryTest,ru.bruce.dispatcherinbox.RecordingLifecycleTest ru.bruce.dispatcherinbox.test/androidx.test.runner.AndroidJUnitRunner | tee instrumentation.txt
+            timeout 360s adb shell am instrument -w -e notAnnotation ru.bruce.dispatcherinbox.CaptureRestartSeed -e class ru.bruce.dispatcherinbox.DriveConnectionTest,ru.bruce.dispatcherinbox.CaptureIntegrationTest,ru.bruce.dispatcherinbox.AssistantIntegrationTest,ru.bruce.dispatcherinbox.LocalCommitUiTest,ru.bruce.dispatcherinbox.QueueArchiveUiTest,ru.bruce.dispatcherinbox.AssistantSurfaceUiTest,ru.bruce.dispatcherinbox.RecordingLevelUiTest,ru.bruce.dispatcherinbox.TabTransitionTest,ru.bruce.dispatcherinbox.UpdateRecoveryTest,ru.bruce.dispatcherinbox.UpdateResultRecoveryTest,ru.bruce.dispatcherinbox.RecordingLifecycleTest ru.bruce.dispatcherinbox.test/androidx.test.runner.AndroidJUnitRunner | tee instrumentation.txt
             adb logcat -d > logcat.txt
             adb shell dumpsys activity exit-info ru.bruce.dispatcherinbox > exit-info.txt
             adb shell dumpsys activity processes > processes.txt
             adb shell dumpsys window > windows.txt
             adb pull /sdcard/Android/data/ru.bruce.dispatcherinbox/files/catching-evidence ./evidence || true
-            grep -q 'OK (' instrumentation.txt
+            # 36 ordinary checks, then the 37th (the handoff seed) in the live-process gate.
+            grep -Fq 'OK (36 tests)' instrumentation.txt
             test -s evidence/lifecycle-handoff.png
-            adb shell am force-stop ru.bruce.dispatcherinbox
-            timeout 360s adb shell am instrument -w -e class ru.bruce.dispatcherinbox.ProcessRestartTest ru.bruce.dispatcherinbox.test/androidx.test.runner.AndroidJUnitRunner | tee restart.txt
+            scripts/ci/check-capture-process-restart.sh
             adb logcat -d > logcat.txt
             adb pull /sdcard/Android/data/ru.bruce.dispatcherinbox/files/catching-evidence ./evidence || true
-            grep -q 'OK (' restart.txt
             timeout 120s adb shell am instrument -w -e class 'ru.bruce.dispatcherinbox.WorkRebootRecoveryTest#seedBeforeReboot' ru.bruce.dispatcherinbox.test/androidx.test.runner.AndroidJUnitRunner | tee reboot-seed.txt
             grep -q 'OK (' reboot-seed.txt
             adb reboot
@@ -249,7 +248,7 @@ jobs:
             test -n "$schema_version"
             cp "$schema_dir/$schema_version.json" "visual-proof/room-schema-$variant-$schema_version.json"
           done
-          for path in evidence/lifecycle-local-commit.png evidence/lifecycle-handoff.png evidence/lifecycle-recording-with-file.png evidence/lifecycle-*.txt evidence/reboot-*.txt evidence/meter-low.png evidence/meter-loud.png evidence/meter-*.txt instrumentation.txt restart.txt reboot-seed.txt reboot-verify.txt reboot-jobs.txt sync-reliability.txt installed-package.txt release/source-head.txt release/certificate.txt release/package.txt upgrade-evidence/*-verify.txt upgrade-evidence/*-before-upgrade.txt upgrade-evidence/published-v0615-proof.txt upgrade-evidence/v2-debug-writer-*.txt; do
+          for path in evidence/lifecycle-local-commit.png evidence/lifecycle-handoff.png evidence/lifecycle-recording-with-file.png evidence/lifecycle-*.txt evidence/reboot-*.txt evidence/meter-low.png evidence/meter-loud.png evidence/meter-*.txt instrumentation.txt restart.txt restart-proof/*.txt reboot-seed.txt reboot-verify.txt reboot-jobs.txt sync-reliability.txt installed-package.txt release/source-head.txt release/certificate.txt release/package.txt upgrade-evidence/*-verify.txt upgrade-evidence/*-before-upgrade.txt upgrade-evidence/published-v0615-proof.txt upgrade-evidence/v2-debug-writer-*.txt; do
             [ ! -f "$path" ] || cp "$path" visual-proof/
           done
           python3 - <<'PYTHON'
@@ -283,7 +282,7 @@ jobs:
         if: always()
         run: |
           bytes=0
-          for path in upgrade-evidence instrumentation.txt restart.txt reboot-seed.txt reboot-verify.txt reboot-jobs.txt sync-reliability.txt logcat.txt exit-info.txt processes.txt windows.txt installed-package.txt evidence; do
+          for path in upgrade-evidence instrumentation.txt restart.txt restart-proof reboot-seed.txt reboot-verify.txt reboot-jobs.txt sync-reliability.txt logcat.txt exit-info.txt processes.txt windows.txt installed-package.txt evidence; do
             [ ! -e "$path" ] || bytes=$((bytes + $(du -sb "$path" | cut -f1)))
           done
           test "$bytes" -le $((50 * 1024 * 1024)) || { echo "Доказательства Android превышают 50 MiB: $bytes bytes"; exit 1; }
@@ -320,7 +319,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           ACTIONS_ARTIFACT_BUDGET_BYTES: '280000000'
-        run: python3 scripts/ci/check_artifact_budget.py upgrade-evidence instrumentation.txt restart.txt reboot-seed.txt reboot-verify.txt reboot-jobs.txt sync-reliability.txt logcat.txt exit-info.txt processes.txt windows.txt installed-package.txt evidence/
+        run: python3 scripts/ci/check_artifact_budget.py upgrade-evidence instrumentation.txt restart.txt restart-proof reboot-seed.txt reboot-verify.txt reboot-jobs.txt sync-reliability.txt logcat.txt exit-info.txt processes.txt windows.txt installed-package.txt evidence/
       - name: Сохранить Android device evidence
         if: always() && inputs.preserve_device_artifacts && steps.device-evidence-budget.outputs.ok == 'true' && steps.device-evidence-artifact-budget.outcome == 'success'
         uses: actions/upload-artifact@v4
@@ -330,6 +329,7 @@ jobs:
             upgrade-evidence/
             instrumentation.txt
             restart.txt
+            restart-proof/
             reboot-seed.txt
             reboot-verify.txt
             reboot-jobs.txt

@@ -7,6 +7,9 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.work.WorkInfo
 import androidx.work.WorkManager
 import androidx.test.platform.app.InstrumentationRegistry
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeoutOrNull
@@ -29,10 +32,14 @@ class ProcessRestartTest {
         val dao = (ctx.applicationContext as DispatcherApplication).container.dao
         val pending = CaptureOutbox.pending(ctx, "assistant", id).baseFile
         val pendingBeforeOpen = pending.isFile
+        // Начинаем чтение сразу в новом PID, но не ждём диагностику перед обычным открытием.
+        launch(Dispatchers.IO, start = CoroutineStart.UNDISPATCHED) { CaptureRestartTrace.record(ctx, "first-new-process", id) }
         val start = SystemClock.elapsedRealtime()
         val intent = Intent(ctx, MainActivity::class.java).setAction(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
         // После Force Stop воспроизводим обычное явное открытие приложения. Сам переход
         // не ставит сохранение на повтор и не отправляет запись: ждём штатное восстановление.
+        android.util.Log.i(CaptureRestartTrace.TAG, "phase=request-main pid=${android.os.Process.myPid()} " +
+            "requestedElapsed=${SystemClock.elapsedRealtime()}")
         ActivityScenario.launch<MainActivity>(intent).use {
             val observationStart = SystemClock.elapsedRealtime()
             val seedWorkId = checkNotNull(prefs.getString("workId", null))
