@@ -3,6 +3,9 @@ package ru.bruce.dispatcherinbox
 import android.content.Intent
 import java.io.File
 import androidx.test.core.app.ActivityScenario
+import androidx.compose.ui.test.junit4.createEmptyComposeRule
+import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.performScrollToIndex
 import androidx.test.platform.app.InstrumentationRegistry
 import androidx.test.uiautomator.By
 import androidx.test.uiautomator.UiDevice
@@ -11,12 +14,14 @@ import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.flow.first
 import org.junit.Assert.*
 import org.junit.Test
+import org.junit.Rule
 import ru.bruce.dispatcherinbox.data.InboxItemEntity
 import ru.bruce.dispatcherinbox.data.InboxSource
 import ru.bruce.dispatcherinbox.data.InboxStatus
 import ru.bruce.dispatcherinbox.data.InboxType
 
 class QueueArchiveUiTest {
+    @get:Rule val compose = createEmptyComposeRule()
     @Test fun archiveOnlyConfirmedSentEntriesAndRestoreThemFromTheQueue() = runBlocking<Unit> {
         val instrumentation = InstrumentationRegistry.getInstrumentation()
         val context = instrumentation.targetContext
@@ -63,34 +68,27 @@ class QueueArchiveUiTest {
                 assertTrue(device.wait(Until.hasObject(By.text("Очередь")), 10000))
                 device.findObjects(By.text("Очередь")).last().click()
                 assertTrue(device.wait(Until.hasObject(By.text("Очистить отправленные ($sentCount)")), 10000))
-                fun scrollUntilVisible(selector: androidx.test.uiautomator.BySelector, description: String) {
-                    // Существующие записи сохраняются между проверками; прокручиваем
-                    // достаточно далеко, чтобы найти тестовую запись в длинной очереди.
-                    val maxSwipes = existing.size + entries.size + 10
-                    for (attempt in 0 until maxSwipes) {
-                        if (device.hasObject(selector)) return
-                        device.swipe(device.displayWidth / 2, device.displayHeight * 4 / 5,
-                            device.displayWidth / 2, device.displayHeight / 3, 24)
-                        device.waitForIdle()
-                    }
-                    assertTrue("Не найдено на экране: $description", device.hasObject(selector))
+                suspend fun showExactRow(id: String, archived: Boolean): InboxItemEntity {
+                    val rows = container.dao.observeAll().first().filter { (it.item.archivedAt != null) == archived }
+                    val index = rows.indexOfFirst { it.item.id == id }
+                    assertTrue("Запись не найдена в Room: архив=$archived, строк=${rows.size}", index >= 0)
+                    compose.onNodeWithTag("queue-list").performScrollToIndex(index)
+                    compose.waitForIdle()
+                    return rows[index].item
                 }
-                fun assertVisibleStatus(marker: String, status: String) {
-                    val row = By.descContains("$marker. $status")
-                    scrollUntilVisible(row, "запись $marker со статусом $status")
-                    assertTrue("Не показан статус $status у $marker", device.wait(Until.hasObject(row), 3000))
+                suspend fun assertVisibleStatus(id: String, databaseStatus: String, uiStatus: String) {
+                    assertEquals(databaseStatus, showExactRow(id, archived = false).status)
+                    assertTrue("Статус конкретной строки $id в интерфейсе: ожидается $uiStatus",
+                        device.wait(Until.hasObject(By.descContains("$id. $uiStatus")), 3000))
                 }
-                // Список упорядочен по createdAt DESC; проверяем сверху вниз,
-                // чтобы поиск не пытался вернуть LazyColumn к уже пройденным строкам.
-                scrollUntilVisible(By.descContains("not-an-image.jpg"), "имя файла документа")
-                assertTrue("Документ классифицирован как изображение по расширению", device.hasObject(By.descContains("Тип: документ")))
-                scrollUntilVisible(By.descContains("not-a-file.pdf"), "имя файла изображения")
-                assertTrue("Изображение классифицировано по расширению, а не MIME", device.hasObject(By.descContains("Тип: фотография")))
-                // Статусные fixtures проверяются в порядке createdAt DESC.
-                assertVisibleStatus("$prefix-failed", "Ошибка загрузки")
-                assertVisibleStatus("$prefix-uploading", "Отправляется")
-                assertVisibleStatus("$prefix-waiting", "На телефоне · В очереди")
-                assertVisibleStatus("$prefix-sent", "Отправлено")
+                showExactRow(documentId, archived = false)
+                assertTrue(device.wait(Until.hasObject(By.descContains("Тип: документ. not-an-image.jpg")), 3000))
+                showExactRow(imageId, archived = false)
+                assertTrue(device.wait(Until.hasObject(By.descContains("Тип: фотография. not-a-file.pdf")), 3000))
+                assertVisibleStatus("$prefix-failed", InboxStatus.ERROR, "Ошибка загрузки")
+                assertVisibleStatus("$prefix-uploading", InboxStatus.SYNCING, "Отправляется")
+                assertVisibleStatus("$prefix-waiting", InboxStatus.QUEUED, "На телефоне · В очереди")
+                assertVisibleStatus("$prefix-sent", InboxStatus.SYNCED, "Отправлено")
                 val evidence = File(context.getExternalFilesDir(null), "catching-evidence").apply { mkdirs() }
                 assertTrue(device.takeScreenshot(File(evidence, "queue-types-and-delivery-status.png")))
 
@@ -101,9 +99,15 @@ class QueueArchiveUiTest {
                 scenario.recreate()
                 assertTrue(device.wait(Until.hasObject(By.text("Архив ($archiveCountAfterCleanup)")), 5000))
                 device.findObject(By.text("Архив ($archiveCountAfterCleanup)")).click()
-                val archivedSent = By.textContains("$prefix-sent")
-                scrollUntilVisible(archivedSent, "отправленная запись в архиве")
-                device.findObject(archivedSent).click()
+                val sent = showExactRow("$prefix-sent", archived = true)
+                assertEquals(InboxStatus.SYNCED, sent.status)
+                assertNotNull(sent.syncedAt)
+                assertNotNull(sent.archivedAt)
+                entries.drop(1).forEach {
+                    assertNull("Очистка затронула неподтверждённую запись", container.dao.getById(it.id)!!.item.archivedAt)
+                }
+                val archivedSent = By.descContains("$prefix-sent. В архиве · Отправлено")
+                checkNotNull(device.wait(Until.findObject(archivedSent), 3000)).click()
                 assertTrue(device.wait(Until.hasObject(By.text("Вернуть в очередь")), 5000))
                 device.findObjects(By.text("Вернуть в очередь")).first().click()
                 assertTrue(device.wait(Until.hasObject(By.text("К очереди")), 5000))

@@ -1,5 +1,6 @@
 package ru.bruce.dispatcherinbox.assistant
 
+import android.content.Intent
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
@@ -22,11 +23,15 @@ import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Surface
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
-import androidx.lifecycle.viewmodel.compose.viewModel
+import androidx.lifecycle.ViewModelProvider
 import kotlinx.coroutines.launch
 import ru.bruce.dispatcherinbox.DispatcherApplication
 import ru.bruce.dispatcherinbox.data.InboxSource
@@ -35,34 +40,63 @@ import ru.bruce.dispatcherinbox.ui.capture.CaptureViewModel
 import ru.bruce.dispatcherinbox.ui.theme.DispatcherInboxTheme
 
 class AssistantEntryActivity : ComponentActivity() {
+    internal var captureModel: CaptureViewModel? by mutableStateOf(null)
+        private set
+    private var surfaceGeneration = 0
+
+    private fun openSurface() {
+        val container = (application as DispatcherApplication).container
+        val provider = ViewModelProvider(this, CaptureViewModel.Factory(
+            application, container.inboxRepository, container.settingsRepository, InboxSource.ASSISTANT,
+        ))
+        captureModel = if (surfaceGeneration == 0) provider[CaptureViewModel::class.java]
+            else provider["assistant-surface-$surfaceGeneration", CaptureViewModel::class.java]
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge(
             statusBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT),
             navigationBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT),
         )
-        val container = (application as DispatcherApplication).container
+        surfaceGeneration = savedInstanceState?.getInt("assistant-surface") ?: 0
+        openSurface()
         setContent {
             DispatcherInboxTheme {
-                AssistantCaptureSheet(
-                    viewModel = viewModel(
-                        factory = CaptureViewModel.Factory(
-                            application,
-                            container.inboxRepository,
-                            container.settingsRepository,
-                            InboxSource.ASSISTANT,
-                        ),
-                    ),
-                    onDismiss = ::finish,
-                    onOpenApp = { destination ->
-                        startActivity(android.content.Intent(this, ru.bruce.dispatcherinbox.MainActivity::class.java)
-                            .putExtra("destination", destination)
-                            .addFlags(android.content.Intent.FLAG_ACTIVITY_CLEAR_TOP or android.content.Intent.FLAG_ACTIVITY_SINGLE_TOP))
-                        finish()
-                    },
-                )
+                captureModel?.let { model ->
+                    key(model) {
+                        AssistantCaptureSheet(
+                            viewModel = model,
+                            onDismiss = { if (captureModel === model) finish() },
+                            onOpenApp = { destination ->
+                                if (captureModel === model) {
+                                    startActivity(Intent(this, ru.bruce.dispatcherinbox.MainActivity::class.java)
+                                        .putExtra("destination", destination)
+                                        .addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP))
+                                    finish()
+                                }
+                            },
+                        )
+                    }
+                }
             }
         }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        // singleTop может доставить новый вызов, пока старая панель ещё скрывается.
+        // Незаконченную запись оставляем той же, законченную панель заменяем.
+        if (captureModel?.isFinishedAssistantCapture == true && !isFinishing) {
+            surfaceGeneration++
+            openSurface()
+        }
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        outState.putInt("assistant-surface", surfaceGeneration)
+        super.onSaveInstanceState(outState)
     }
 }
 

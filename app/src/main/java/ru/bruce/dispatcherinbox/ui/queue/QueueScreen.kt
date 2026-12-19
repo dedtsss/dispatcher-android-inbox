@@ -23,6 +23,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -92,7 +93,7 @@ fun QueueScreen(viewModel: QueueViewModel) {
                 modifier = Modifier.padding(top = 40.dp),
             )
         } else {
-            LazyColumn(state = listState, verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            LazyColumn(modifier = Modifier.testTag("queue-list"), state = listState, verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 items(visible, key = { it.item.id }) { entry ->
                     QueueCard(entry, settings.driveAccount.isNotBlank(), connect, viewModel::retry, viewModel::delete,
                         showArchived, viewModel::restoreArchived)

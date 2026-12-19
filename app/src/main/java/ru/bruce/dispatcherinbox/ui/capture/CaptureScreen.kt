@@ -141,7 +141,7 @@ fun CaptureScreen(
             requestedAutoStart = true
             val mode = CaptureEntryPolicy.mode(compact, state.defaultOpenMode!!, state.assistantOpenMode!!, forceVoiceStart)
             textExpanded = mode == "text" && compact && !state.isRecording
-            if (CaptureEntryPolicy.autoRecord(compact, mode, state.autoStartAssistantRecording, forceVoiceStart)) startWithPermission()
+            if (state.failedSaves.isEmpty() && CaptureEntryPolicy.autoRecord(compact, mode, state.autoStartAssistantRecording, forceVoiceStart)) startWithPermission()
         }
     }
     LaunchedEffect(textExpanded) {
@@ -195,6 +195,25 @@ fun CaptureScreen(
         if (!compact && (!editing || state.isRecording)) FullscreenVoiceControl(
             state, shortScreen = shortScreen, onClick = { if (state.isRecording) viewModel.stopRecordingAndSave() else startWithPermission() },
         )
+        if (compact) {
+            Box(Modifier.fillMaxWidth().heightIn(min = 48.dp), contentAlignment = Alignment.Center) {
+                val message = when {
+                    state.handedOff -> "✓ Принято · сохраним и отправим"
+                    state.localCommitted -> "✓ Сохранено на телефоне · ${formatSize(state.savedOriginalBytes)}"
+                    else -> state.statusMessage.orEmpty()
+                }
+                val messageAlpha by animateFloatAsState(if (message.isBlank()) 0f else 1f, tween(180), label = "capture-status-fade")
+                if (state.isRecording) OutlinedButton(onClick = viewModel::cancelRecording) { Text("Отменить запись") }
+                else Text(message, modifier = Modifier.alpha(messageAlpha), style = MaterialTheme.typography.bodyMedium,
+                    fontWeight = if (state.localCommitted || state.handedOff) FontWeight.Bold else FontWeight.Normal,
+                    color = if (state.isError) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface)
+            }
+        }
+        // Полноэкранная форма не закрывается после локального сохранения: повтор нужен и после него.
+        if ((!compact || !confirmed) && !state.isRecording) state.failedSaves.firstOrNull()?.let { id ->
+            Text("Не удалось закончить обработку диктовки. Можно повторить сохранение.", color = MaterialTheme.colorScheme.error)
+            OutlinedButton(onClick = { viewModel.retryFailedSave(id) }, enabled = !state.isBusy) { Text("Повторить сохранение диктовки") }
+        }
         if (!compact && state.isRecording) OutlinedButton(onClick = viewModel::cancelRecording, modifier = Modifier.fillMaxWidth().padding(top = 8.dp)) { Text("Отменить запись") }
         if (!compact && !editing) Spacer(Modifier.height(if (shortScreen) 8.dp else 32.dp))
         if (compact) {
@@ -271,26 +290,9 @@ fun CaptureScreen(
             }
         }
 
-        if (compact) {
-            Box(Modifier.fillMaxWidth().heightIn(min = 48.dp), contentAlignment = Alignment.Center) {
-                val message = when {
-                    state.handedOff -> "✓ Принято · сохраним и отправим"
-                    state.localCommitted -> "✓ Сохранено на телефоне · ${formatSize(state.savedOriginalBytes)}"
-                    else -> state.statusMessage.orEmpty()
-                }
-                val messageAlpha by animateFloatAsState(if (message.isBlank()) 0f else 1f, tween(180), label = "capture-status-fade")
-                if (state.isRecording) OutlinedButton(onClick = viewModel::cancelRecording) { Text("Отменить запись") }
-                else Text(message, modifier = Modifier.alpha(messageAlpha), style = MaterialTheme.typography.bodyMedium,
-                    fontWeight = if (state.localCommitted || state.handedOff) FontWeight.Bold else FontWeight.Normal,
-                    color = if (state.isError) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface)
-            }
-        } else state.statusMessage?.let { message ->
+        if (!compact) state.statusMessage?.let { message ->
             Text(message, modifier = Modifier.padding(vertical = 8.dp),
                 color = if (state.isError) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant)
-        }
-        state.failedSaves.firstOrNull()?.let { id ->
-            Text("Не удалось закончить обработку диктовки. Можно повторить сохранение.", color = MaterialTheme.colorScheme.error)
-            OutlinedButton(onClick = { viewModel.retryFailedSave(id) }) { Text("Повторить сохранение диктовки") }
         }
         if (editing && !(compact && confirmed)) {
         Spacer(Modifier.height(10.dp))

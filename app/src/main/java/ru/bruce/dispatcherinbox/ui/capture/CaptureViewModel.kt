@@ -463,6 +463,7 @@ class CaptureViewModel(
         else synchronized(sessions) {
             sessions[source]?.takeUnless { it.isCommitted } ?: CaptureSession(application, repository, settingsRepository, source).also { sessions[source] = it }
         }
+    internal val isFinishedAssistantCapture get() = session.isCommitted
     val state get() = session.state
     val canRecordAgainAfterCommit get() = session.canRecordAgainAfterCommit
     internal val lastRecorderDurationMs get() = session.lastRecorderDurationMs

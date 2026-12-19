@@ -18,62 +18,116 @@ import androidx.test.uiautomator.Until
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.withTimeoutOrNull
 import org.junit.Assert.*
 import org.junit.Test
 import ru.bruce.dispatcherinbox.assistant.AssistantEntryActivity
 import ru.bruce.dispatcherinbox.ui.capture.CaptureViewModel
+import ru.bruce.dispatcherinbox.ui.capture.CaptureUiState
 import java.io.File
 
 class RecordingLifecycleTest {
+    private suspend fun awaitCapture(
+        phase: String, model: CaptureViewModel, timeout: Long = 10000,
+        predicate: (CaptureUiState) -> Boolean,
+    ): CaptureUiState {
+        android.util.Log.i("CatchingLifecycleTest", phase)
+        return withTimeoutOrNull(timeout) { model.state.first { predicate(it) } }
+            ?: model.state.value.let { observed ->
+                error("$phase: запись=${observed.isRecording}, ожидание=${observed.isBusy}, " +
+                    "ошибка=${observed.isError}, файлов=${observed.attachments.size}, " +
+                    "ошибок сохранения=${observed.failedSaves.size}, принято=${observed.handedOff}")
+            }
+    }
+
+    private suspend fun awaitClosed(phase: String, panel: ActivityScenario<AssistantEntryActivity>) {
+        assertTrue("$phase: Activity не завершилась",
+            withTimeoutOrNull(5000) {
+                while (panel.state != Lifecycle.State.DESTROYED) kotlinx.coroutines.delay(30)
+                true
+            } == true)
+    }
+
     @Test fun cancelKeepsTextCreatesNoQueueRowAndOldNotificationCannotCancelNextRecording() = runBlocking<Unit> {
         val instrumentation = InstrumentationRegistry.getInstrumentation()
         val context = instrumentation.targetContext
         val container = (context.applicationContext as DispatcherApplication).container
         val device = UiDevice.getInstance(instrumentation)
+        val notifications = context.getSystemService(NotificationManager::class.java)
         container.settingsRepository.setAutoSync(false)
+        container.settingsRepository.setAssistantOpenMode("voice")
+        container.settingsRepository.setAutoStartAssistantRecording(false)
         val marker = "cancel-${System.nanoTime()}"
         val intent = Intent(context, AssistantEntryActivity::class.java).setAction(Intent.ACTION_ASSIST)
+        suspend fun notification(phase: String, previous: android.app.PendingIntent? = null): android.app.PendingIntent {
+            android.util.Log.i("CatchingLifecycleTest", phase)
+            return checkNotNull(withTimeoutOrNull(5000) {
+                while (true) {
+                    val action = notifications.activeNotifications
+                        .firstOrNull { it.id == 41 && it.notification.extras.getString("android.title") == "Catching · Идёт запись" }
+                        ?.notification?.actions?.singleOrNull { it.title == "Отменить запись" }
+                    if (action != null && action.actionIntent != previous) return@withTimeoutOrNull action.actionIntent
+                    kotlinx.coroutines.delay(30)
+                }
+                @Suppress("UNREACHABLE_CODE") null
+            }) { "$phase: нет нужной новой команды отмены" }
+        }
+
         ActivityScenario.launch<AssistantEntryActivity>(intent).use { scenario ->
             lateinit var model: CaptureViewModel
             scenario.onActivity { activity ->
-                model = ViewModelProvider(activity)[CaptureViewModel::class.java]
+                model = checkNotNull(activity.captureModel)
                 model.setText(marker)
                 model.addAttachment(Uri.parse("content://ru.bruce.dispatcherinbox.test.originals/original"))
             }
-            withTimeout(10000) { model.state.first { it.attachments.size == 1 && !it.isBusy } }
+            awaitCapture("отмена: подготовлен собственный файл", model) { it.text == marker && it.attachments.size == 1 && !it.isBusy }
             scenario.onActivity { model.startRecording() }
-            withTimeout(10000) { model.state.first { it.isRecording } }
-            assertTrue(device.wait(Until.hasObject(By.text("Отменить запись")), 5000))
-            val notifications = context.getSystemService(NotificationManager::class.java).activeNotifications
-            val active = notifications.first { it.notification.extras.getString("android.title") == "Catching · Идёт запись" }
-            assertEquals("Отменить запись", active.notification.actions[1].title)
-            val staleCancel = active.notification.actions[1].actionIntent
-            val voiceFile = File(CaptureOutbox.read(CaptureOutbox.draft(context, "assistant")).getString("rawVoicePath"))
+            awaitCapture("отмена: первый старт записи", model) { it.isRecording }
+            val staleCancel = notification("отмена: уведомление первой записи")
+            val draft = CaptureOutbox.read(CaptureOutbox.draft(context, "assistant"))
+            val voiceFile = File(draft.getString("rawVoicePath"))
             // Закрытие панели не останавливает микрофон; после возврата отменяем с экрана.
-            scenario.onActivity { it.finish() }
+            checkNotNull(device.wait(Until.findObject(By.desc("Закрыть ассистент")), 5000)).click()
+            awaitClosed("отмена: первая панель", scenario)
+            assertTrue("Закрытие панели остановило диктовку", model.state.value.isRecording)
             ActivityScenario.launch<AssistantEntryActivity>(intent).use { returned ->
-                returned.onActivity { model = ViewModelProvider(it)[CaptureViewModel::class.java] }
-                assertTrue(device.wait(Until.hasObject(By.text("Отменить запись")), 5000))
-                device.findObject(By.text("Отменить запись")).click()
-                withTimeout(10000) { model.state.first { !it.isRecording && !it.isBusy && it.statusMessage?.contains("Запись отменена") == true } }
+                lateinit var active: CaptureViewModel
+                returned.onActivity { active = checkNotNull(it.captureModel) }
+                awaitCapture("отмена: возврат к той же диктовке", active) { it.isRecording && it.text == marker }
+                val cancelButton = checkNotNull(device.wait(Until.findObject(By.text("Отменить запись")), 5000)) {
+                    "отмена: кнопка недоступна на возвращённой панели"
+                }
+                cancelButton.click()
+                awaitCapture("отмена: команда с панели принята", active) {
+                    !it.isRecording && !it.isBusy && !it.isError && it.statusMessage?.contains("Запись отменена") == true
+                }
                 assertFalse("Временная диктовка не удалена", voiceFile.exists())
-                assertEquals(marker, model.state.value.text)
-                assertEquals(1, model.state.value.attachments.size)
-                assertTrue(File(model.state.value.attachments.single().localPath).exists())
+                assertEquals(marker, active.state.value.text)
+                assertEquals(1, active.state.value.attachments.size)
+                assertArrayEquals(byteArrayOf(0, 1, -1, 10, 42), File(active.state.value.attachments.single().localPath).readBytes())
+                assertNull(container.dao.getById(draft.getString("captureId")))
                 assertFalse(container.dao.observeAll().first().any { it.item.text == marker })
 
-                returned.onActivity { model.startRecording() }
-                withTimeout(10000) { model.state.first { it.isRecording } }
+                returned.onActivity { active.startRecording() }
+                awaitCapture("отмена: второй старт записи", active) { it.isRecording }
+                val freshCancel = notification("отмена: уведомление второй записи", staleCancel)
+                val secondDraft = CaptureOutbox.read(CaptureOutbox.draft(context, "assistant"))
+                val secondVoice = File(secondDraft.getString("rawVoicePath"))
+                val beforeStale = active.state.value.recordingSeconds
                 staleCancel.send()
-                kotlinx.coroutines.delay(500)
-                assertTrue("Устаревшая команда затронула следующую запись", model.state.value.isRecording)
-                returned.onActivity { model.cancelRecording() }
-                withTimeout(10000) { model.state.first { !it.isRecording && !it.isBusy } }
-                assertEquals(1, model.state.value.attachments.size)
+                awaitCapture("отмена: устаревшая команда не остановила вторую запись", active) {
+                    it.isRecording && it.recordingSeconds > beforeStale
+                }
+                freshCancel.send()
+                awaitCapture("отмена: актуальная команда уведомления принята", active) {
+                    !it.isRecording && !it.isBusy && !it.isError && it.statusMessage?.contains("Запись отменена") == true
+                }
+                assertFalse("Временная вторая диктовка не удалена", secondVoice.exists())
+                assertEquals(1, active.state.value.attachments.size)
+                assertNull(container.dao.getById(secondDraft.getString("captureId")))
                 assertFalse(container.dao.observeAll().first().any { it.item.text == marker })
-                // Очищаем только собственные тестовые данные, уже после всех проверок сохранности.
-                returned.onActivity { model.removeAttachment(model.state.value.attachments.single()); model.setText("") }
-                withTimeout(5000) { model.state.first { it.attachments.isEmpty() && it.text.isEmpty() } }
+                returned.onActivity { active.removeAttachment(active.state.value.attachments.single()); active.setText("") }
+                awaitCapture("отмена: очистка собственной фикстуры", active, 5000) { it.attachments.isEmpty() && it.text.isEmpty() }
             }
         }
     }
@@ -210,6 +264,44 @@ class RecordingLifecycleTest {
                 "Панель закрылась при удержанном копировании; после снятия барьера один LOCAL commit, status=queued; настоящий Drive не проверялся.\n")
         }
     }
+    @Test fun newAssistantIntentReplacesClosingSurfaceOfAcceptedCapture() = runBlocking<Unit> {
+        val instrumentation = InstrumentationRegistry.getInstrumentation()
+        val context = instrumentation.targetContext
+        val container = (context.applicationContext as DispatcherApplication).container
+        val device = UiDevice.getInstance(instrumentation)
+        container.settingsRepository.setAutoSync(false)
+        container.settingsRepository.setAssistantOpenMode("voice")
+        container.settingsRepository.setAutoStartAssistantRecording(false)
+        val marker = "повтор-вызова-${System.nanoTime()}"
+        val intent = Intent(context, AssistantEntryActivity::class.java).setAction(Intent.ACTION_ASSIST)
+        ActivityScenario.launch<AssistantEntryActivity>(intent).use { panel ->
+            lateinit var previous: CaptureViewModel
+            panel.onActivity {
+                previous = checkNotNull(it.captureModel)
+                previous.setText(marker)
+                previous.save()
+            }
+            awaitCapture("повтор вызова: прежняя запись сохранена", previous) { it.localCommitted }
+            lateinit var current: CaptureViewModel
+            panel.onActivity {
+                // Activity singleTop уже существует; доставляем новый вызов до завершения анимации.
+                instrumentation.callActivityOnNewIntent(it, intent)
+                current = checkNotNull(it.captureModel)
+            }
+            assertNotSame(previous, current)
+            awaitCapture("повтор вызова: независимая пустая панель", current) {
+                it.assistantOpenMode == "voice" && !it.localCommitted && !it.handedOff && it.text.isEmpty()
+            }
+            val shortClose = withTimeoutOrNull(2200) {
+                while (panel.state != Lifecycle.State.DESTROYED) kotlinx.coroutines.delay(30)
+                true
+            }
+            assertNull("Закрытие прежней панели закрыло и новый вызов", shortClose)
+            assertTrue(device.wait(Until.hasObject(By.desc("Закрыть ассистент")), 5000))
+            assertEquals(1, container.dao.observeAll().first().count { it.item.text == marker })
+        }
+    }
+
     @Test fun directoryOrErrorMarkerFailureRetainsAudioAndAllowsRetry() = runBlocking<Unit> {
         val ctx = InstrumentationRegistry.getInstrumentation().targetContext
         val container = (ctx.applicationContext as DispatcherApplication).container
@@ -220,13 +312,14 @@ class RecordingLifecycleTest {
         container.settingsRepository.setAutoStartAssistantRecording(false)
         for (stage in listOf("staging", "renamed", "committing", "transport")) {
             val marker = "ошибка-$stage-${System.nanoTime()}"
+            android.util.Log.i("CatchingLifecycleTest", "сбой $stage: открыть панель")
             lateinit var model: CaptureViewModel
             ActivityScenario.launch<AssistantEntryActivity>(intent).use { panel ->
                 panel.onActivity {
-                    model = ViewModelProvider(it)[CaptureViewModel::class.java]
+                    model = checkNotNull(it.captureModel)
                     model.setText(marker); model.startRecording()
                 }
-                withTimeout(7000) { model.state.first { it.isRecording && it.recordingSeconds >= 1 } }
+                awaitCapture("сбой $stage: началась запись", model, 7000) { it.isRecording && it.recordingSeconds >= 1 }
                 val draft = CaptureOutbox.read(CaptureOutbox.draft(ctx, "assistant"))
                 val id = draft.getString("captureId")
                 val original = File(draft.getString("rawVoicePath"))
@@ -249,11 +342,11 @@ class RecordingLifecycleTest {
                 try {
                     panel.onActivity { model.stopRecordingAndSave() }
                     if (stage == "staging") {
-                        val failed = withTimeout(7000) { model.state.first { it.isError && !it.isBusy } }
+                        val failed = awaitCapture("сбой $stage: черновик доступен", model, 7000) { it.isError && !it.isBusy }
                         assertEquals(original.absolutePath, failed.attachments.single().localPath)
                         assertFalse(sealed.exists())
                     } else {
-                        withTimeout(10000) { model.state.first { id in it.failedSaves } }
+                        awaitCapture("сбой $stage: точное задание в списке ошибок", model) { id in it.failedSaves }
                         assertTrue(sealed.isFile)
                     }
                     assertTrue(sidecar.isDirectory)
@@ -267,11 +360,11 @@ class RecordingLifecycleTest {
                         assertNull(previouslySaved)
                     }
                     if (stage == "staging" || stage == "renamed") {
-                        val failed = withTimeout(7000) { model.state.first { it.isError && !it.isBusy } }
+                        val failed = awaitCapture("сбой $stage: черновик доступен", model, 7000) { it.isError && !it.isBusy }
                         assertFalse(failed.localCommitted || failed.handedOff)
                         assertFalse(device.hasObject(By.desc("Принято · сохраним и отправим")))
                         assertEquals(Lifecycle.State.RESUMED, panel.state)
-                    } else assertTrue(device.wait(Until.gone(By.desc("Закрыть ассистент")), 5000))
+                    } else awaitClosed("сбой $stage: после передачи", panel)
                     withTimeout(5000) {
                         val notifications = ctx.getSystemService(NotificationManager::class.java)
                         while (notifications.activeNotifications.any { it.id == 41 }) kotlinx.coroutines.delay(20)
@@ -280,9 +373,19 @@ class RecordingLifecycleTest {
                     CaptureSaveProbe.beforeScheduling = {}
                     when (stage) {
                         "staging" -> panel.onActivity { model.save(); model.save() }
-                        "renamed" -> checkNotNull(device.wait(Until.findObject(By.text("Повторить сохранение диктовки")), 5000)).click()
-                        else -> ActivityScenario.launch<AssistantEntryActivity>(intent).use {
-                            checkNotNull(device.wait(Until.findObject(By.text("Повторить сохранение диктовки")), 5000)).click()
+                        "renamed" -> checkNotNull(device.wait(Until.findObject(By.text("Повторить сохранение диктовки")), 5000)) {
+                            "сбой $stage: конкретная кнопка повтора отсутствует"
+                        }.click()
+                        else -> ActivityScenario.launch<AssistantEntryActivity>(intent).use { reopened ->
+                            lateinit var fresh: CaptureViewModel
+                            reopened.onActivity { fresh = checkNotNull(it.captureModel) }
+                            assertNotSame("сбой $stage: повторный вызов оставил завершённую модель", model, fresh)
+                            awaitCapture("сбой $stage: новая панель увидела точное задание", fresh) {
+                                id in it.failedSaves && !it.handedOff && !it.localCommitted
+                            }
+                            checkNotNull(device.wait(Until.findObject(By.text("Повторить сохранение диктовки")), 5000)) {
+                                "сбой $stage: в новой панели показано задание, но нет кнопки повтора"
+                            }.click()
                         }
                     }
                     val row = withTimeout(10000) { container.dao.observeAll().first { rows -> rows.any { it.item.id == id } } }
@@ -290,10 +393,13 @@ class RecordingLifecycleTest {
                     assertEquals("queued", row.item.status)
                     assertNull(row.item.remoteId)
                     assertTrue(File(row.attachments.single().localPath).length() > 0)
-                    if (stage == "transport") {
-                        withTimeout(10000) { while (sealed.exists()) kotlinx.coroutines.delay(30) }
-                        assertEquals(previouslySaved!!.attachments, row.attachments)
+                    if (stage != "staging") {
+                        assertTrue("сбой $stage: задание повтора не завершилось", withTimeoutOrNull(10000) {
+                            while (sealed.exists()) kotlinx.coroutines.delay(30)
+                            true
+                        } == true)
                     }
+                    if (stage == "transport") assertEquals(previouslySaved!!.attachments, row.attachments)
                     if (stage == "staging") assertTrue(device.wait(Until.gone(By.desc("Закрыть ассистент")), 5000))
                 } finally {
                     DirectorySyncProbe.beforeSync = {}
@@ -301,6 +407,57 @@ class RecordingLifecycleTest {
                     if (sidecar.isDirectory) sidecar.delete()
                 }
             }
+        }
+    }
+
+    @Test fun manualCaptureCanRetryFailedSchedulingAfterLocalCommit() = runBlocking<Unit> {
+        val instrumentation = InstrumentationRegistry.getInstrumentation()
+        val context = instrumentation.targetContext
+        val container = (context.applicationContext as DispatcherApplication).container
+        val device = UiDevice.getInstance(instrumentation)
+        container.settingsRepository.setAutoSync(false)
+        container.settingsRepository.setDefaultOpenMode("voice")
+        val marker = "ручной-повтор-${System.nanoTime()}"
+        val intent = Intent(context, LevelMeterTestActivity::class.java)
+        ActivityScenario.launch<LevelMeterTestActivity>(intent).use { screen ->
+            lateinit var model: CaptureViewModel
+            screen.onActivity {
+                model = it.model
+                model.setText(marker)
+                model.startRecording()
+            }
+            awaitCapture("ручной повтор: началась запись", model) { it.isRecording && it.recordingSeconds >= 1 }
+            val id = CaptureOutbox.read(CaptureOutbox.draft(context, "manual")).getString("captureId")
+            val pending = CaptureOutbox.pending(context, "manual", id).baseFile
+            CaptureSaveProbe.beforeScheduling = { current ->
+                if (current == id) throw java.io.IOException("Проверка сбоя отправки после ручного сохранения")
+            }
+            try {
+                screen.onActivity { model.stopRecordingAndSave() }
+                awaitCapture("ручной повтор: запись в Room, постановка не удалась", model) {
+                    it.localCommitted && id in it.failedSaves && !it.isBusy
+                }
+                val saved = checkNotNull(container.dao.getById(id))
+                assertEquals("queued", saved.item.status)
+                assertNull(saved.item.remoteId)
+                val original = saved.attachments.single()
+                assertTrue(File(original.localPath).length() > 0)
+
+                CaptureSaveProbe.beforeScheduling = {}
+                checkNotNull(device.wait(Until.findObject(By.text("Повторить сохранение диктовки").enabled(true)), 5000)) {
+                    "Ручной экран скрыл повтор после успешного локального сохранения"
+                }.click()
+                assertTrue("Повтор не снял обработанное задание", withTimeoutOrNull(10000) {
+                    while (pending.exists()) kotlinx.coroutines.delay(30)
+                    true
+                } == true)
+                val after = checkNotNull(container.dao.getById(id))
+                assertEquals(saved.attachments, after.attachments)
+                assertEquals("queued", after.item.status)
+                assertNull(after.item.remoteId)
+                assertEquals(1, container.dao.observeAll().first().count { it.item.text == marker })
+                assertEquals(Lifecycle.State.RESUMED, screen.state)
+            } finally { CaptureSaveProbe.beforeScheduling = {} }
         }
     }
 
