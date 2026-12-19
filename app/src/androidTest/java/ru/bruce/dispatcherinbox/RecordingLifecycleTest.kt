@@ -20,6 +20,7 @@ import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.withTimeoutOrNull
 import org.junit.Assert.*
+import org.junit.AfterClass
 import org.junit.Test
 import ru.bruce.dispatcherinbox.assistant.AssistantEntryActivity
 import ru.bruce.dispatcherinbox.ui.capture.CaptureViewModel
@@ -27,6 +28,17 @@ import ru.bruce.dispatcherinbox.ui.capture.CaptureUiState
 import java.io.File
 
 class RecordingLifecycleTest {
+    companion object {
+        @AfterClass @JvmStatic fun recordRestartSeedAtSuiteEnd() = runBlocking<Unit> {
+            val context = InstrumentationRegistry.getInstrumentation().targetContext
+            val prefs = context.getSharedPreferences("ожидающая-диктовка", 0)
+            val id = prefs.getString("id", null)
+            if (id != null && prefs.getInt("pid", -1) == android.os.Process.myPid()) {
+                CaptureRestartTrace.record(context, "seed-before-force-stop", id)
+            }
+        }
+    }
+
     private suspend fun awaitCapture(
         phase: String, model: CaptureViewModel, timeout: Long = 10000,
         predicate: (CaptureUiState) -> Boolean,
@@ -486,7 +498,17 @@ class RecordingLifecycleTest {
             val id = CaptureOutbox.read(CaptureOutbox.draft(ctx, "assistant")).getString("captureId")
             val entered = CompletableDeferred<Unit>()
             CaptureSaveProbe.beforeCopy = { current ->
-                if (current == id) { entered.complete(Unit); kotlinx.coroutines.awaitCancellation() }
+                if (current == id) {
+                    android.util.Log.i(CaptureRestartTrace.TAG, "phase=seed-worker-enter pid=${android.os.Process.myPid()}")
+                    entered.complete(Unit)
+                    try {
+                        kotlinx.coroutines.awaitCancellation()
+                    } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                        android.util.Log.i(CaptureRestartTrace.TAG,
+                            "phase=seed-worker-cancelled pid=${android.os.Process.myPid()} type=${cancelled.javaClass.simpleName}")
+                        throw cancelled
+                    }
+                }
             }
             panel.onActivity { model.stopRecordingAndSave(); model.stopRecordingAndSave() }
             withTimeout(10000) { entered.await() }
@@ -505,6 +527,7 @@ class RecordingLifecycleTest {
                 .putString("marker", marker).putString("sha256", digest)
                 .putString("workId", workBeforeStop.id.toString()).putInt("workAttempts", workBeforeStop.runAttemptCount)
                 .putInt("pid", android.os.Process.myPid()).commit())
+            CaptureRestartTrace.record(ctx, "seed-accepted", id)
         }
     }
 

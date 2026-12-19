@@ -19,11 +19,18 @@ printf '%s\n' "${GITHUB_SHA:?Нужен проверенный SHA}" > "$evidenc
 sha256sum app/build/outputs/apk/debug/app-debug.apk \
   app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk > "$evidence/debug-apks.sha256"
 
+capture_logs() {
+  adb logcat -d -v epoch -s CatchingRestartTest CatchingRestartTrace CatchingCapture \
+    WM-ForceStopRunnable WM-WorkerWrapper WM-Processor WM-SystemJobService WM-GreedyScheduler AndroidRuntime \
+    | tail -n 600 > "$evidence/$1" || true
+}
+pull_phase() {
+  adb pull "/sdcard/Android/data/$pkg/files/catching-evidence/$1" "$evidence/$1" || true
+}
 collect() {
-  adb logcat -d -s CatchingRestartTest WM-ForceStopRunnable WM-WorkerWrapper AndroidRuntime \
-    | tail -n 250 > "$evidence/restart-logcat.txt" || true
-  adb pull "/sdcard/Android/data/$pkg/files/catching-evidence/restart-pending-capture.txt" \
-    "$evidence/restart-pending-capture.txt" || true
+  capture_logs restart-logcat.txt
+  pull_phase restart-trace-first-new-process.txt
+  pull_phase restart-pending-capture.txt
 }
 trap collect EXIT
 
@@ -34,11 +41,26 @@ adb shell pm grant "$pkg" android.permission.RECORD_AUDIO
 adb shell pm grant "$pkg" android.permission.POST_NOTIFICATIONS
 scripts/ci/prepare-android-offline.sh "$evidence/network-before.txt"
 
-timeout 90s adb shell am instrument -w -e class \
-  "$pkg.RecordingLifecycleTest#seedOfflineHandoffForProcessRestart" "$runner" | tee "$evidence/seed.txt"
-grep -Fq 'OK (1 test)' "$evidence/seed.txt"
+if [[ "${RESTART_WITH_LIFECYCLE_CONTEXT:-false}" == true ]]; then
+  # Воспроизводим тот же порядок шести проверок вокруг RUNNING seed, не весь набор релиза.
+  timeout 180s adb shell am instrument -w -e class \
+    "$pkg.RecordingLifecycleTest" "$runner" | tee "$evidence/seed.txt"
+  grep -Fq 'OK (6 tests)' "$evidence/seed.txt"
+else
+  timeout 90s adb shell am instrument -w -e class \
+    "$pkg.RecordingLifecycleTest#seedOfflineHandoffForProcessRestart" "$runner" | tee "$evidence/seed.txt"
+  grep -Fq 'OK (1 test)' "$evidence/seed.txt"
+fi
 
-adb shell am force-stop "$pkg"
+{
+  date -u '+hostBeforeForceStop=%Y-%m-%dT%H:%M:%S.%NZ'
+  # /proc/uptime uses boot time, as does SystemClock.elapsedRealtime().
+  # No separate pull or log dump before force-stop; both would delay the stop.
+  adb shell "printf 'oldPid='; pidof '$pkg' || true; printf 'deviceBeforeForceStopBootSeconds='; cut -d ' ' -f 1 /proc/uptime; am force-stop '$pkg'"
+} > "$evidence/force-stop-boundary.txt"
+capture_logs restart-logcat-before-relaunch.txt
+pull_phase restart-trace-seed-accepted.txt
+pull_phase restart-trace-seed-before-force-stop.txt
 adb shell dumpsys package "$pkg" | grep 'stopped=' > "$evidence/package-after-force-stop.txt"
 grep -Fq 'stopped=true' "$evidence/package-after-force-stop.txt"
 

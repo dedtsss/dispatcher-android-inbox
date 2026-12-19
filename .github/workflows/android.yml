@@ -35,6 +35,11 @@ on:
         required: false
         default: false
         type: boolean
+      restart_lifecycle_context:
+        description: Для restart_only также выполнить соседние проверки RecordingLifecycleTest перед остановкой
+        required: false
+        default: false
+        type: boolean
       publish_release_artifact:
         description: Явно опубликовать подписанный APK на 30 дней после успешного Android QA
         required: false
@@ -412,6 +417,8 @@ jobs:
           sudo udevadm trigger --name-match=kvm
       - name: Проверить принятую диктовку через force-stop и обычное открытие
         uses: reactivecircus/android-emulator-runner@v2
+        env:
+          RESTART_WITH_LIFECYCLE_CONTEXT: ${{ inputs.restart_lifecycle_context }}
         with:
           api-level: 35
           arch: x86_64
