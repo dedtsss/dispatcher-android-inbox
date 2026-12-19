@@ -65,7 +65,9 @@ class CaptureSaveWorker(context: Context, params: WorkerParameters) : CoroutineW
                     }
                 }
             }
-            container.inboxRepository.save(text, drafts, source, captureId = captureId)
+            container.inboxRepository.save(text, drafts, source, captureId = captureId, scheduleSync = false)
+            // Room now owns the originals. Do not wait on WorkManager from its own worker executor.
+            runCatching { container.syncScheduler.scheduleAfterCapture() }
             journal.delete()
             java.io.File(applicationContext.filesDir, "capture-save-failed-$captureId").delete()
             Result.success()

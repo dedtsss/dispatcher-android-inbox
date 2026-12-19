@@ -55,6 +55,7 @@ internal class CaptureSession(
     private val source: String,
     amplitudeSource: (() -> Int)? = null,
 ) {
+    val canRecordAgainAfterCommit: Boolean get() = source == InboxSource.MANUAL
     private val sessionScope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + Dispatchers.Main.immediate)
     private val recorder = VoiceRecorder(application)
     val lastRecorderDurationMs get() = recorder.lastRecordingDurationMs
@@ -429,6 +430,7 @@ class CaptureViewModel(
             sessions[source]?.takeUnless { it.isCommitted } ?: CaptureSession(application, repository, settingsRepository, source).also { sessions[source] = it }
         }
     val state get() = session.state
+    val canRecordAgainAfterCommit get() = session.canRecordAgainAfterCommit
     internal val lastRecorderDurationMs get() = session.lastRecorderDurationMs
     val close get() = session.close
     fun setText(value: String) = session.setText(value)

@@ -51,7 +51,7 @@ class AppContainer(application: Application) {
     val dao: InboxDao = database.inboxDao()
     val settingsRepository = SettingsRepository(application)
     val attachmentStore = AttachmentStore(application)
-    private val syncScheduler = SyncScheduler(application, settingsRepository)
+    val syncScheduler = SyncScheduler(application, settingsRepository)
     val inboxRepository = InboxRepository(
         dao = dao,
         attachmentStore = attachmentStore,

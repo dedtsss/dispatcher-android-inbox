@@ -44,6 +44,26 @@ class SyncScheduler(private val context: Context, private val settingsRepository
 
     suspend fun scheduleManual() = enqueue(manual = true, wifiOnly = false, replace = true, coalesce = false)
 
+    /** Worker callers must not block their own WorkManager executor waiting for enqueued operations. */
+    suspend fun scheduleAfterCapture() = withContext(Dispatchers.IO) {
+        val settings = settingsRepository.settings.first()
+        val manager = WorkManager.getInstance(context)
+        manager.enqueueUniquePeriodicWork(
+            REPAIR_WORK_NAME, ExistingPeriodicWorkPolicy.KEEP,
+            PeriodicWorkRequestBuilder<SyncRepairWorker>(15, TimeUnit.MINUTES).build(),
+        )
+        if (settings.autoSync) {
+            val request = OneTimeWorkRequestBuilder<SyncWorker>()
+                .setConstraints(Constraints.Builder().setRequiredNetworkType(
+                    if (settings.wifiOnly) NetworkType.UNMETERED else NetworkType.CONNECTED,
+                ).build())
+                .setInputData(workDataOf(SyncWorker.KEY_MANUAL to false))
+                .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 15, TimeUnit.SECONDS)
+                .build()
+            manager.enqueueUniqueWork(UNIQUE_WORK_NAME, ExistingWorkPolicy.APPEND_OR_REPLACE, request)
+        }
+    }
+
     private suspend fun enqueue(manual: Boolean, wifiOnly: Boolean, replace: Boolean, coalesce: Boolean) = withContext(Dispatchers.IO) {
         val request = OneTimeWorkRequestBuilder<SyncWorker>()
             .setConstraints(Constraints.Builder().setRequiredNetworkType(if (wifiOnly) NetworkType.UNMETERED else NetworkType.CONNECTED).build())

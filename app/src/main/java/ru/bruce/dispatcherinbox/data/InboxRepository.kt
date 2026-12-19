@@ -27,20 +27,23 @@ class InboxRepository(
         source: String = InboxSource.MANUAL,
         onLocalCommit: (InboxItemEntity) -> Unit = {},
         captureId: String? = null,
+        scheduleSync: Boolean = true,
     ): InboxItemEntity = commitLock.withLock {
         require(captureId == null || captureId.matches(Regex("[A-Za-z0-9-]+")))
         captureId?.let { id ->
             dao.getById(id)?.let { existing ->
                 onLocalCommit(existing.item)
-                syncScheduler.repair()
+                if (scheduleSync) syncScheduler.repair()
                 return@withLock existing.item
             }
         }
         // Сторож должен быть durable до появления первой новой строки Room.
         // Сбой Android-планировщика всё равно не запрещает локальный capture.
-        try { syncScheduler.ensureRepairScheduled() }
-        catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
-        catch (error: Exception) { syncScheduler.recordSchedulingFailure(error) }
+        if (scheduleSync) {
+            try { syncScheduler.ensureRepairScheduled() }
+            catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
+            catch (error: Exception) { syncScheduler.recordSchedulingFailure(error) }
+        }
         val item = factory.create(text, drafts, source).let { if (captureId == null) it else it.copy(id = captureId) }
         val attachments = mutableListOf<InboxAttachmentEntity>()
         try {
@@ -54,7 +57,7 @@ class InboxRepository(
         onLocalCommit(item)
         drafts.forEach { runCatching { attachmentStore.deleteDraft(it) } }
         // Запись уже зафиксирована: сбой планировщика не должен провоцировать повторный capture.
-        syncScheduler.repair()
+        if (scheduleSync) syncScheduler.repair()
         item
     }
 
