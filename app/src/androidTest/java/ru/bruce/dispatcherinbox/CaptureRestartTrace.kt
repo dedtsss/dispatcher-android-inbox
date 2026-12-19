@@ -4,6 +4,7 @@ import android.content.Context
 import android.os.Process
 import android.os.SystemClock
 import android.util.Log
+import androidx.work.WorkInfo
 import androidx.work.WorkManager
 import java.io.File
 import kotlinx.coroutines.flow.first
@@ -14,7 +15,15 @@ import ru.bruce.dispatcherinbox.capture.CaptureOutbox
 internal object CaptureRestartTrace {
     const val TAG = "CatchingRestartTrace"
 
-    suspend fun record(context: Context, phase: String, id: String) {
+    data class Snapshot(
+        val elapsed: Long,
+        val pending: Boolean,
+        val failureMarker: Boolean,
+        val roomExists: Boolean?,
+        val work: List<WorkInfo>?,
+    )
+
+    suspend fun record(context: Context, phase: String, id: String): Snapshot? {
         try {
             val requestedAt = SystemClock.elapsedRealtime()
             val work = withTimeoutOrNull(1500) {
@@ -34,9 +43,11 @@ internal object CaptureRestartTrace {
             Log.i(TAG, line)
             val proof = File(context.getExternalFilesDir(null), "catching-evidence").apply { mkdirs() }
             File(proof, "restart-trace-$phase.txt").writeText("$line\n")
+            return Snapshot(workObservedAt, pending, failure, rowExists, work)
         } catch (error: Exception) {
             // Отсутствие телеметрии не меняет исход исходного сценария.
             Log.w(TAG, "phase=$phase traceUnavailable=${error.javaClass.simpleName}")
+            return null
         }
     }
 }

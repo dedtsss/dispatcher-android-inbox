@@ -20,7 +20,6 @@ import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.withTimeoutOrNull
 import org.junit.Assert.*
-import org.junit.AfterClass
 import org.junit.Test
 import ru.bruce.dispatcherinbox.assistant.AssistantEntryActivity
 import ru.bruce.dispatcherinbox.ui.capture.CaptureViewModel
@@ -29,14 +28,9 @@ import java.io.File
 
 class RecordingLifecycleTest {
     companion object {
-        @AfterClass @JvmStatic fun recordRestartSeedAtSuiteEnd() = runBlocking<Unit> {
-            val context = InstrumentationRegistry.getInstrumentation().targetContext
-            val prefs = context.getSharedPreferences("ожидающая-диктовка", 0)
-            val id = prefs.getString("id", null)
-            if (id != null && prefs.getInt("pid", -1) == android.os.Process.myPid()) {
-                CaptureRestartTrace.record(context, "seed-before-force-stop", id)
-            }
-        }
+        // A rooted deferred keeps the suspended worker and its future reachable until the OS kills
+        // this instrumentation process. A bare awaitCancellation() has no such external owner.
+        private val holdRestartWorker = CompletableDeferred<Unit>()
     }
 
     private suspend fun awaitCapture(
@@ -502,7 +496,7 @@ class RecordingLifecycleTest {
                     android.util.Log.i(CaptureRestartTrace.TAG, "phase=seed-worker-enter pid=${android.os.Process.myPid()}")
                     entered.complete(Unit)
                     try {
-                        kotlinx.coroutines.awaitCancellation()
+                        holdRestartWorker.await()
                     } catch (cancelled: kotlinx.coroutines.CancellationException) {
                         android.util.Log.i(CaptureRestartTrace.TAG,
                             "phase=seed-worker-cancelled pid=${android.os.Process.myPid()} type=${cancelled.javaClass.simpleName}")
