@@ -191,7 +191,7 @@ fun CaptureScreen(
         }
         if (!compact && !editing) Spacer(Modifier.weight(1f))
         if (compact && (!textExpanded || state.isRecording || state.isBusy || state.localCommitted)) {
-            VoiceControl(state, true, onClick = { if (state.isRecording) viewModel.stopRecordingAndSave() else startWithPermission() })
+            VoiceControl(state, true, viewModel.canRecordAgainAfterCommit, onClick = { if (state.isRecording) viewModel.stopRecordingAndSave() else startWithPermission() })
             if (state.isRecording) OutlinedButton(onClick = viewModel::cancelRecording, modifier = Modifier.fillMaxWidth().padding(top = 8.dp)) { Text("Отменить запись") }
         }
         if (!compact && (!editing || state.isRecording)) FullscreenVoiceControl(
@@ -355,7 +355,7 @@ private fun FullscreenVoiceControl(state: CaptureUiState, shortScreen: Boolean, 
 }
 
 @Composable
-private fun VoiceControl(state: CaptureUiState, compact: Boolean, onClick: () -> Unit) {
+private fun VoiceControl(state: CaptureUiState, compact: Boolean, canRecordAgainAfterCommit: Boolean, onClick: () -> Unit) {
     val amplitude = if (state.isRecording) state.recordingAmplitude else 0f
     val primary = ru.bruce.dispatcherinbox.ui.theme.CaptureAccent
     val saved = Color(0xFF72D397)
@@ -370,7 +370,7 @@ private fun VoiceControl(state: CaptureUiState, compact: Boolean, onClick: () ->
         Box(Modifier.size(if (compact) 132.dp else 156.dp).background(
             Brush.radialGradient(listOf(glow.copy(alpha = 0.10f + amplitude * 0.10f), Color.Transparent))),
             contentAlignment = Alignment.Center) {
-            Button(onClick = onClick, enabled = (!state.localCommitted || viewModel.canRecordAgainAfterCommit) && (!state.isBusy || state.isRecording), shape = CircleShape,
+            Button(onClick = onClick, enabled = (!state.localCommitted || canRecordAgainAfterCommit) && (!state.isBusy || state.isRecording), shape = CircleShape,
                 modifier = Modifier.size(if (compact) 88.dp else 100.dp),
                 contentPadding = androidx.compose.foundation.layout.PaddingValues(0.dp),
                 border = BorderStroke(1.dp, buttonBorder),
