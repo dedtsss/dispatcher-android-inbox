@@ -42,6 +42,7 @@ data class CaptureUiState(
     val statusMessage: String? = null,
     val isError: Boolean = false,
     val localCommitted: Boolean = false,
+    val handedOff: Boolean = false,
     val savedOriginalBytes: Long = 0,
     val defaultOpenMode: String? = null,
     val recentItems: List<InboxItemWithAttachments> = emptyList(),
@@ -61,7 +62,6 @@ internal class CaptureSession(
     private val readAmplitude = amplitudeSource ?: recorder::currentAmplitude
     private val levelMeter = RecordingLevelMeter()
     private val audioFeedback = AudioFeedbackManager()
-    private val transcriber = ru.bruce.dispatcherinbox.transcription.AudioTranscriber()
     private val localState = MutableStateFlow(CaptureUiState())
     private val committedId = MutableStateFlow<String?>(null)
     private var amplitudeJob: kotlinx.coroutines.Job? = null
@@ -73,12 +73,13 @@ internal class CaptureSession(
     private var rawVoicePath: String? = null
     private val journal = android.util.AtomicFile(java.io.File(application.filesDir, "capture-$source.json"))
     private var lastSavedId: String? = null
-    val isCommitted get() = committedId.value != null && source == InboxSource.ASSISTANT
+    val isCommitted get() = (committedId.value != null || state.value.localCommitted) && source == InboxSource.ASSISTANT
 
     init { restoreDraft() }
 
-    private fun persistDraft(): Boolean = runCatching {
-        val json = org.json.JSONObject().put("captureId", captureId).put("text", localState.value.text).put("rawVoicePath", rawVoicePath)
+    private fun persistDraft(handoffRequested: Boolean = false): Boolean = runCatching {
+        val json = org.json.JSONObject().put("captureId", captureId).put("text", localState.value.text)
+            .put("rawVoicePath", rawVoicePath).put("handoffRequested", handoffRequested)
         json.put("attachments", org.json.JSONArray().apply { localState.value.attachments.forEach { d ->
             put(org.json.JSONObject().put("id", d.id).put("path", d.localPath).put("name", d.originalName)
                 .put("mime", d.mimeType).put("size", d.sizeBytes).put("checksum", d.checksum))
@@ -104,13 +105,22 @@ internal class CaptureSession(
                 val file = java.io.File(path)
                 if (file.exists()) drafts += AttachmentDraft(localPath = path, mimeType = "audio/mp4", originalName = file.name, sizeBytes = file.length(), checksum = null)
             }
+            val failedHandoff = java.io.File(application.filesDir, "capture-save-failed-$captureId").exists()
+            val pendingHandoff = json.optBoolean("handoffRequested", false) && !failedHandoff
             localState.value = localState.value.copy(text = json.optString("text"), attachments = drafts,
-                statusMessage = "Восстановлен локальный черновик. Проверьте состав и аудио перед сохранением", isError = path != null)
+                handedOff = false,
+                statusMessage = when {
+                    failedHandoff -> "Не удалось сохранить запись. Черновик доступен — нажмите «Сохранить» для повтора"
+                    pendingHandoff -> "Принято · сохраним и отправим"
+                    else -> "Восстановлен локальный черновик. Проверьте состав и аудио перед сохранением"
+                }, isError = failedHandoff || path != null)
         }.onFailure { localState.value = localState.value.copy(statusMessage = "Не удалось прочитать черновик. Исходные файлы сохранены", isError = true) }
     }
 
     // StateFlow повторит commit новой Activity после конфигурационной смены/возврата в STARTED.
-    val close = committedId.filterNotNull().filter { source == InboxSource.ASSISTANT }.map { Unit }
+    val close = combine(committedId, localState) { committed, local ->
+        (committed != null || local.handedOff) && source == InboxSource.ASSISTANT
+    }.filter { it }.map { Unit }
 
     val state: StateFlow<CaptureUiState> = combine(
         localState,
@@ -127,8 +137,12 @@ internal class CaptureSession(
             else -> local.statusMessage
         }
         local.copy(
-            statusMessage = if (local.localCommitted) "Сохранено на телефоне" else syncMessage,
-            isError = !local.localCommitted && ((!waitingForDrive && saved?.item?.status == InboxStatus.ERROR) || local.isError),
+            statusMessage = if (local.localCommitted || (local.handedOff && saved != null)) "Сохранено на телефоне" else syncMessage,
+            isError = !(local.localCommitted || (local.handedOff && saved != null)) && ((!waitingForDrive && saved?.item?.status == InboxStatus.ERROR) || local.isError),
+            localCommitted = local.localCommitted || saved != null,
+            savedOriginalBytes = if (saved != null)
+                saved.attachments.sumOf { it.sizeBytes } + (saved.item.text?.toByteArray(Charsets.UTF_8)?.size ?: 0)
+                else local.savedOriginalBytes,
             driveConnected = settings.driveAccount.isNotBlank(),
             assistantOpenMode = settings.assistantOpenMode,
             autoStartAssistantRecording = settings.autoStartAssistantRecording,
@@ -208,7 +222,7 @@ internal class CaptureSession(
         lastSavedId = null
         captureId = java.util.UUID.randomUUID().toString()
         runCatching {
-            ru.bruce.dispatcherinbox.capture.RecordingService.begin(application, this, source, ::stopRecordingAndSave)
+            ru.bruce.dispatcherinbox.capture.RecordingService.begin(application, this, source, ::stopRecordingAndSave, ::cancelRecording)
             val voiceFile = repository.newVoiceFile()
             rawVoicePath = voiceFile.absolutePath
             check(persistDraft()) { "Не удалось защитить черновик. Освободите место и повторите" }
@@ -217,6 +231,7 @@ internal class CaptureSession(
             levelMeter.reset()
             localState.value = localState.value.copy(
                 localCommitted = false,
+                handedOff = false,
                 isRecording = true,
                 recordingAmplitude = 0f,
                 recordingLevels = RecordingLevelMeter.emptyHistory(),
@@ -261,41 +276,34 @@ internal class CaptureSession(
         sessionScope.launch {
             try {
                 val file = withContext(Dispatchers.IO) { recorder.stop() }
+                withContext(Dispatchers.IO) { java.io.FileOutputStream(file, true).use { it.fd.sync() } }
                 ru.bruce.dispatcherinbox.capture.RecordingService.saving(application, this@CaptureSession, fileSelection?.isCompleted == false)
                 audioFeedback.playStopSound()
-                val voice = repository.voiceDraft(file)
+                val voice = AttachmentDraft(
+                    localPath = file.absolutePath,
+                    mimeType = "audio/mp4",
+                    originalName = file.name,
+                    sizeBytes = file.length(),
+                    checksum = null,
+                )
                 rawVoicePath = null
                 localState.value = localState.value.copy(attachments = localState.value.attachments + voice)
-                persistDraft()
+                check(persistDraft()) { "Не удалось сохранить аудио в черновике. Черновик оставлен открытым" }
                 if (fileSelection?.isCompleted == false) localState.value = localState.value.copy(statusMessage = "Микрофон остановлен. Завершите выбор файла для заметки")
                 fileSelection?.await()
                 attachmentImportJob?.join()
                 check(!attachmentImportFailed) { "Аудио сохранено в черновике. Не все выбранные файлы добавлены: повторите выбор файла или сохраните доступный состав" }
-                val voiceDraft = localState.value.attachments.firstOrNull { it.mimeType?.startsWith("audio/") == true }
-                if (voiceDraft != null && localState.value.text.isBlank()) {
-                    runCatching {
-                        val (providerName, key) = settingsRepository.transcriptionCredentials(
-                            settingsRepository.settings.first().transcriptionProvider,
-                        )
-                        if (key.isNotBlank()) {
-                            kotlinx.coroutines.withTimeout(45_000) {
-                                transcriber.transcribe(
-                                    java.io.File(voiceDraft.localPath),
-                                    if (providerName == "openai") ru.bruce.dispatcherinbox.transcription.TranscriptionProvider.OPENAI
-                                    else ru.bruce.dispatcherinbox.transcription.TranscriptionProvider.OPENROUTER,
-                                    key,
-                                )
-                            }
-                        } else ""
-                    }.onSuccess { transcript ->
-                        if (transcript.isNotEmpty()) {
-                            localState.value = localState.value.copy(text = transcript)
-                            persistDraft()
-                        }
-                    }
+                check(persistDraft(handoffRequested = true)) { "Не удалось закрепить передачу записи. Черновик оставлен открытым" }
+                withContext(Dispatchers.IO) {
+                    ru.bruce.dispatcherinbox.capture.CaptureSaveWorker.enqueue(application, source, captureId).result.get()
                 }
-                saveInternal(localState.value.attachments)
+                lastSavedId = captureId
+                localState.value = localState.value.copy(isBusy = false, handedOff = true,
+                    statusMessage = "Принято · сохраним и отправим", isError = false)
+                ru.bruce.dispatcherinbox.capture.RecordingService.end(application, this@CaptureSession)
             } catch (error: Exception) {
+                // Если очередь не приняла запрос, журнал остаётся черновиком и панель не закрывается.
+                persistDraft(handoffRequested = false)
                 rawVoicePath?.let { path ->
                     val file = java.io.File(path)
                     if (file.exists() && localState.value.attachments.none { it.localPath == path }) {
@@ -308,6 +316,40 @@ internal class CaptureSession(
                 audioFeedback.playErrorSound()
                 showError(error.message ?: "Не удалось сохранить запись")
             } finally { stopping = false }
+        }
+    }
+
+    fun cancelRecording() {
+        if (!localState.value.isRecording) return
+        amplitudeJob?.cancel()
+        levelMeter.reset()
+        stopping = true
+        localState.value = localState.value.copy(isRecording = false, isBusy = true, statusMessage = "Отменяем текущую запись…", isError = false)
+        sessionScope.launch {
+            try {
+                withContext(Dispatchers.IO) { recorder.cancel() }
+                rawVoicePath = null
+                captureId = java.util.UUID.randomUUID().toString()
+                check(persistDraft()) { "Текстовый черновик не удалось обновить. Повторите отмену" }
+                ru.bruce.dispatcherinbox.capture.RecordingService.end(application, this@CaptureSession)
+                localState.value = localState.value.copy(isBusy = false, statusMessage = "Запись отменена. Текст и вложения сохранены", isError = false)
+            } catch (error: Exception) {
+                ru.bruce.dispatcherinbox.capture.RecordingService.end(application, this@CaptureSession)
+                showError(error.message ?: "Не удалось отменить запись; черновик оставлен доступным")
+            } finally { stopping = false }
+        }
+    }
+
+    fun acknowledgeHandoff() {
+        if (localState.value.handedOff) localState.value = localState.value.copy(handedOff = false)
+    }
+
+    fun refreshSaveError() {
+        if (java.io.File(application.filesDir, "capture-save-failed-$captureId").exists()) {
+            localState.value = localState.value.copy(
+                isBusy = false, handedOff = false, isError = true,
+                statusMessage = "Не удалось сохранить запись. Черновик доступен — нажмите «Повторить сохранение»",
+            )
         }
     }
 
@@ -346,6 +388,7 @@ internal class CaptureSession(
                     attachmentImportJob = null
                     fileSelection = null
                     journal.delete()
+                    java.io.File(application.filesDir, "capture-save-failed-$captureId").delete()
                     rawVoicePath = null
                     committedId.value = item.id
                     ru.bruce.dispatcherinbox.capture.RecordingService.end(application, this@CaptureSession)
@@ -395,6 +438,9 @@ class CaptureViewModel(
     fun removeAttachment(draft: AttachmentDraft) = session.removeAttachment(draft)
     fun startRecording() = session.startRecording()
     fun stopRecordingAndSave() = session.stopRecordingAndSave()
+    fun cancelRecording() = session.cancelRecording()
+    fun acknowledgeHandoff() = session.acknowledgeHandoff()
+    fun refreshSaveError() = session.refreshSaveError()
     fun onAudioPermissionDenied() = session.onAudioPermissionDenied()
     fun save() = session.save()
     companion object { private val sessions = mutableMapOf<String, CaptureSession>() }

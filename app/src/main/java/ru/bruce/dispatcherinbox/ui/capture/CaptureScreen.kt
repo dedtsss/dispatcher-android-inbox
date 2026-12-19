@@ -153,11 +153,13 @@ fun CaptureScreen(
         }
     }
     val lifecycleOwner = androidx.lifecycle.compose.LocalLifecycleOwner.current
-    LaunchedEffect(compact, lifecycleOwner, state.localCommitted) {
-        if (compact && state.localCommitted) lifecycleOwner.lifecycle.repeatOnLifecycle(androidx.lifecycle.Lifecycle.State.STARTED) {
+    LaunchedEffect(viewModel) { viewModel.refreshSaveError() }
+    LaunchedEffect(compact, lifecycleOwner, state.localCommitted, state.handedOff) {
+        if (compact && (state.localCommitted || state.handedOff)) lifecycleOwner.lifecycle.repeatOnLifecycle(androidx.lifecycle.Lifecycle.State.STARTED) {
             // Сохраняем видимый индикатор после отрисовки, а не только с момента
             // обновления ViewModel: accessibility/UI может увидеть его позже.
             kotlinx.coroutines.delay(1_500)
+            if (state.handedOff) viewModel.acknowledgeHandoff()
             onClose()
         }
     }
@@ -188,10 +190,14 @@ fun CaptureScreen(
             }
         }
         if (!compact && !editing) Spacer(Modifier.weight(1f))
-        if (compact && (!textExpanded || state.isRecording || state.isBusy || state.localCommitted)) VoiceControl(state, true, onClick = { if (state.isRecording) viewModel.stopRecordingAndSave() else startWithPermission() })
+        if (compact && (!textExpanded || state.isRecording || state.isBusy || state.localCommitted)) {
+            VoiceControl(state, true, onClick = { if (state.isRecording) viewModel.stopRecordingAndSave() else startWithPermission() })
+            if (state.isRecording) OutlinedButton(onClick = viewModel::cancelRecording, modifier = Modifier.fillMaxWidth().padding(top = 8.dp)) { Text("Отменить запись") }
+        }
         if (!compact && (!editing || state.isRecording)) FullscreenVoiceControl(
             state, shortScreen = shortScreen, onClick = { if (state.isRecording) viewModel.stopRecordingAndSave() else startWithPermission() },
         )
+        if (!compact && state.isRecording) OutlinedButton(onClick = viewModel::cancelRecording, modifier = Modifier.fillMaxWidth().padding(top = 8.dp)) { Text("Отменить запись") }
         if (!compact && !editing) Spacer(Modifier.height(if (shortScreen) 8.dp else 32.dp))
         if (compact) {
         Row(Modifier.fillMaxWidth().padding(vertical = 8.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -269,10 +275,14 @@ fun CaptureScreen(
 
         if (compact) {
             Box(Modifier.fillMaxWidth().heightIn(min = 48.dp), contentAlignment = Alignment.Center) {
-                val message = if (state.localCommitted) "✓ Сохранено на телефоне · ${formatSize(state.savedOriginalBytes)}" else state.statusMessage.orEmpty()
+                val message = when {
+                    state.localCommitted -> "✓ Сохранено на телефоне · ${formatSize(state.savedOriginalBytes)}"
+                    state.handedOff -> "✓ Принято · сохраним и отправим"
+                    else -> state.statusMessage.orEmpty()
+                }
                 val messageAlpha by animateFloatAsState(if (message.isBlank()) 0f else 1f, tween(180), label = "capture-status-fade")
                 Text(message, modifier = Modifier.alpha(messageAlpha), style = MaterialTheme.typography.bodyMedium,
-                    fontWeight = if (state.localCommitted) FontWeight.Bold else FontWeight.Normal,
+                    fontWeight = if (state.localCommitted || state.handedOff) FontWeight.Bold else FontWeight.Normal,
                     color = if (state.isError) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface)
             }
         } else state.statusMessage?.let { message ->
@@ -288,7 +298,7 @@ fun CaptureScreen(
             modifier = Modifier.fillMaxWidth(),
             contentPadding = ButtonDefaults.ContentPadding,
         ) {
-            Text(if (state.isBusy) "Сохраняем…" else "Сохранить")
+            Text(if (state.isBusy) "Сохраняем…" else if (state.isError) "Повторить сохранение" else "Сохранить")
         }
 
         }

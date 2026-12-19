@@ -22,6 +22,21 @@ class DispatcherApplication : Application() {
         container = AppContainer(this)
         kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + kotlinx.coroutines.Dispatchers.IO).launch {
             SyncScheduler(this@DispatcherApplication, container.settingsRepository).repair()
+            listOf(ru.bruce.dispatcherinbox.data.InboxSource.ASSISTANT, ru.bruce.dispatcherinbox.data.InboxSource.MANUAL).forEach { source ->
+                val captureJournal = java.io.File(filesDir, "capture-$source.json")
+                if (captureJournal.exists()) runCatching {
+                    val json = android.util.AtomicFile(captureJournal).openRead().use {
+                        org.json.JSONObject(it.readBytes().toString(Charsets.UTF_8))
+                    }
+                    if (json.optBoolean("handoffRequested", false)) {
+                        ru.bruce.dispatcherinbox.capture.CaptureSaveWorker.enqueue(
+                            this@DispatcherApplication,
+                            source,
+                            json.getString("captureId"),
+                        ).result.get()
+                    }
+                }
+            }
         }
     }
 }

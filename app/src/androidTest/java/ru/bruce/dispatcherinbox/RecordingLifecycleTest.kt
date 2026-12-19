@@ -21,6 +21,48 @@ import ru.bruce.dispatcherinbox.ui.capture.CaptureViewModel
 import java.io.File
 
 class RecordingLifecycleTest {
+    @Test fun cancelKeepsTextCreatesNoQueueRowAndOldNotificationCannotCancelNextRecording() = runBlocking<Unit> {
+        val instrumentation = InstrumentationRegistry.getInstrumentation()
+        val context = instrumentation.targetContext
+        val container = (context.applicationContext as DispatcherApplication).container
+        val device = UiDevice.getInstance(instrumentation)
+        container.settingsRepository.setAutoSync(false)
+        val marker = "cancel-${System.nanoTime()}"
+        val intent = Intent(context, AssistantEntryActivity::class.java).setAction(Intent.ACTION_ASSIST)
+        ActivityScenario.launch<AssistantEntryActivity>(intent).use { scenario ->
+            lateinit var model: CaptureViewModel
+            scenario.onActivity { activity ->
+                model = ViewModelProvider(activity)[CaptureViewModel::class.java]
+                model.setText(marker)
+                model.addAttachment(Uri.parse("content://ru.bruce.dispatcherinbox.test.originals/original"))
+            }
+            withTimeout(10000) { model.state.first { it.attachments.size == 1 && !it.isBusy } }
+            scenario.onActivity { model.startRecording() }
+            withTimeout(10000) { model.state.first { it.isRecording } }
+            assertTrue(device.wait(Until.hasObject(By.text("Отменить запись")), 5000))
+            val notifications = context.getSystemService(NotificationManager::class.java).activeNotifications
+            val active = notifications.first { it.notification.extras.getString("android.title") == "Catching · Идёт запись" }
+            assertEquals("Отменить запись", active.notification.actions[1].title)
+            val staleCancel = active.notification.actions[1].actionIntent
+            scenario.onActivity { model.cancelRecording() }
+            withTimeout(10000) { model.state.first { !it.isRecording && !it.isBusy && it.statusMessage?.contains("Запись отменена") == true } }
+            assertEquals(marker, model.state.value.text)
+            assertEquals(1, model.state.value.attachments.size)
+            assertTrue(File(model.state.value.attachments.single().localPath).exists())
+            assertFalse(container.dao.observeAll().first().any { it.item.text == marker })
+
+            scenario.onActivity { model.startRecording() }
+            withTimeout(10000) { model.state.first { it.isRecording } }
+            staleCancel.send()
+            kotlinx.coroutines.delay(500)
+            assertTrue("Устаревшая команда затронула следующую запись", model.state.value.isRecording)
+            scenario.onActivity { model.cancelRecording() }
+            withTimeout(10000) { model.state.first { !it.isRecording && !it.isBusy } }
+            assertEquals(1, model.state.value.attachments.size)
+            assertFalse(container.dao.observeAll().first().any { it.item.text == marker })
+        }
+    }
+
     @Test fun voiceAndOptionalFileSurviveRecreateScreenOffAndCommitOnceBeforeDelayedClose() = runBlocking<Unit> {
         val instrumentation = InstrumentationRegistry.getInstrumentation()
         val context = instrumentation.targetContext
