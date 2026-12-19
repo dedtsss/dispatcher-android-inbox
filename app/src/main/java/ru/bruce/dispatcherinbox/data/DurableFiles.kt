@@ -15,7 +15,13 @@ internal object DurableFiles {
 
     fun syncDirectory(directory: File) {
         DirectorySyncProbe.beforeSync(directory)
-        val fd = Os.open(directory.path, OsConstants.O_RDONLY or OsConstants.O_DIRECTORY, 0)
-        try { Os.fsync(fd) } finally { Os.close(fd) }
+        val fd = Os.open(directory.path, OsConstants.O_RDONLY, 0)
+        try {
+            // Проверяем открытый дескриптор, а не изменяемый путь до открытия.
+            if (!OsConstants.S_ISDIR(Os.fstat(fd).st_mode)) throw IOException("Ожидался каталог оригиналов")
+            Os.fsync(fd)
+        } finally {
+            Os.close(fd)
+        }
     }
 }
