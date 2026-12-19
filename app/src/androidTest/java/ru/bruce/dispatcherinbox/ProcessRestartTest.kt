@@ -13,6 +13,25 @@ import java.security.MessageDigest
 
 @RunWith(AndroidJUnit4::class)
 class ProcessRestartTest {
+    @Test fun pendingAudioIsRecoveredOnceAfterForceStop() = runBlocking<Unit> {
+        val ctx = InstrumentationRegistry.getInstrumentation().targetContext
+        val prefs = ctx.getSharedPreferences("ожидающая-диктовка", 0)
+        val id = checkNotNull(prefs.getString("id", null))
+        assertNotEquals("Нужен новый процесс, не пересозданная Activity", prefs.getInt("pid", -1), android.os.Process.myPid())
+        assertNull(ctx.getSystemService(android.net.ConnectivityManager::class.java).activeNetwork)
+        val dao = (ctx.applicationContext as DispatcherApplication).container.dao
+        val recovered = kotlinx.coroutines.withTimeout(15000) { dao.observeAll().first { rows -> rows.any { it.item.id == id } } }
+            .single { it.item.text == prefs.getString("marker", null) }
+        assertEquals(id, recovered.item.id)
+        assertEquals(InboxStatus.QUEUED, recovered.item.status)
+        assertNull(recovered.item.remoteId)
+        val voice = recovered.attachments.single()
+        val exact = MessageDigest.getInstance("SHA-256").digest(File(voice.localPath).readBytes())
+            .joinToString("") { "%02x".format(it) }
+        assertEquals(prefs.getString("sha256", null), exact)
+        assertEquals(exact, voice.checksum)
+    }
+
     @Test fun originalsAndQueueSurviveForceStop() = runBlocking<Unit> {
         val app = InstrumentationRegistry.getInstrumentation().targetContext.applicationContext as DispatcherApplication
         val container = app.container

@@ -153,13 +153,12 @@ fun CaptureScreen(
         }
     }
     val lifecycleOwner = androidx.lifecycle.compose.LocalLifecycleOwner.current
-    LaunchedEffect(viewModel) { viewModel.refreshSaveError() }
-    LaunchedEffect(compact, lifecycleOwner, state.localCommitted, state.handedOff) {
-        if (compact && (state.localCommitted || state.handedOff)) lifecycleOwner.lifecycle.repeatOnLifecycle(androidx.lifecycle.Lifecycle.State.STARTED) {
+    val confirmed = state.handedOff || state.localCommitted
+    LaunchedEffect(compact, lifecycleOwner, confirmed) {
+        if (compact && confirmed) lifecycleOwner.lifecycle.repeatOnLifecycle(androidx.lifecycle.Lifecycle.State.STARTED) {
             // Сохраняем видимый индикатор после отрисовки, а не только с момента
             // обновления ViewModel: accessibility/UI может увидеть его позже.
             kotlinx.coroutines.delay(1_500)
-            if (state.handedOff) viewModel.acknowledgeHandoff()
             onClose()
         }
     }
@@ -190,9 +189,8 @@ fun CaptureScreen(
             }
         }
         if (!compact && !editing) Spacer(Modifier.weight(1f))
-        if (compact && (!textExpanded || state.isRecording || state.isBusy || state.localCommitted)) {
+        if (compact && (!textExpanded || state.isRecording || state.isBusy || confirmed)) {
             VoiceControl(state, true, viewModel.canRecordAgainAfterCommit, onClick = { if (state.isRecording) viewModel.stopRecordingAndSave() else startWithPermission() })
-            if (state.isRecording) OutlinedButton(onClick = viewModel::cancelRecording, modifier = Modifier.fillMaxWidth().padding(top = 8.dp)) { Text("Отменить запись") }
         }
         if (!compact && (!editing || state.isRecording)) FullscreenVoiceControl(
             state, shortScreen = shortScreen, onClick = { if (state.isRecording) viewModel.stopRecordingAndSave() else startWithPermission() },
@@ -201,9 +199,9 @@ fun CaptureScreen(
         if (!compact && !editing) Spacer(Modifier.height(if (shortScreen) 8.dp else 32.dp))
         if (compact) {
         Row(Modifier.fillMaxWidth().padding(vertical = 8.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-            OutlinedButton(colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.onSurface), onClick = { textExpanded = !textExpanded }, enabled = !state.isBusy && (!compact || !state.localCommitted),
+            OutlinedButton(colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.onSurface), onClick = { textExpanded = !textExpanded }, enabled = !state.isBusy && (!compact || !confirmed),
                 modifier = Modifier.weight(1f)) { Icon(if (compact && textExpanded) Icons.Default.Mic else Icons.Default.Keyboard, null, Modifier.size(18.dp)); Spacer(Modifier.width(6.dp)); Text(if (compact && textExpanded) "Голос" else "Текст") }
-            OutlinedButton(colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.onSurface), onClick = { viewModel.beginFileSelection(); filePicker.launch("*/*") }, enabled = !state.isBusy && (!compact || !state.localCommitted),
+            OutlinedButton(colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.onSurface), onClick = { viewModel.beginFileSelection(); filePicker.launch("*/*") }, enabled = !state.isBusy && (!compact || !confirmed),
                 modifier = Modifier.weight(1f)) { Icon(Icons.Default.AttachFile, null, Modifier.size(18.dp)); Spacer(Modifier.width(6.dp)); Text("Файл") }
         }
         } else {
@@ -215,7 +213,7 @@ fun CaptureScreen(
                 ),
                 shape = RoundedCornerShape(20.dp),
                 border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                onClick = { textExpanded = !textExpanded }, enabled = !state.isBusy && (!compact || !state.localCommitted),
+                onClick = { textExpanded = !textExpanded }, enabled = !state.isBusy && (!compact || !confirmed),
                 modifier = Modifier.weight(1f).heightIn(min = 64.dp)
                     .semantics { contentDescription = if (textExpanded) "Свернуть поле текста" else "Добавить текст" },
             ) {
@@ -230,7 +228,7 @@ fun CaptureScreen(
                 ),
                 shape = RoundedCornerShape(20.dp),
                 border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                onClick = { viewModel.beginFileSelection(); filePicker.launch("*/*") }, enabled = !state.isBusy && (!compact || !state.localCommitted),
+                onClick = { viewModel.beginFileSelection(); filePicker.launch("*/*") }, enabled = !state.isBusy && (!compact || !confirmed),
                 modifier = Modifier.weight(1f).heightIn(min = 64.dp),
             ) {
                 Icon(Icons.Default.FolderOpen, null, Modifier.size(24.dp))
@@ -247,7 +245,7 @@ fun CaptureScreen(
                     cursorColor = MaterialTheme.colorScheme.onSurface),
                 value = state.text,
                 onValueChange = viewModel::setText,
-                enabled = !state.isBusy && (!compact || !state.localCommitted),
+                enabled = !state.isBusy && (!compact || !confirmed),
                 label = { Text("Что записать?") },
                 modifier = Modifier
                     .fillMaxWidth()
@@ -276,12 +274,13 @@ fun CaptureScreen(
         if (compact) {
             Box(Modifier.fillMaxWidth().heightIn(min = 48.dp), contentAlignment = Alignment.Center) {
                 val message = when {
-                    state.localCommitted -> "✓ Сохранено на телефоне · ${formatSize(state.savedOriginalBytes)}"
                     state.handedOff -> "✓ Принято · сохраним и отправим"
+                    state.localCommitted -> "✓ Сохранено на телефоне · ${formatSize(state.savedOriginalBytes)}"
                     else -> state.statusMessage.orEmpty()
                 }
                 val messageAlpha by animateFloatAsState(if (message.isBlank()) 0f else 1f, tween(180), label = "capture-status-fade")
-                Text(message, modifier = Modifier.alpha(messageAlpha), style = MaterialTheme.typography.bodyMedium,
+                if (state.isRecording) OutlinedButton(onClick = viewModel::cancelRecording) { Text("Отменить запись") }
+                else Text(message, modifier = Modifier.alpha(messageAlpha), style = MaterialTheme.typography.bodyMedium,
                     fontWeight = if (state.localCommitted || state.handedOff) FontWeight.Bold else FontWeight.Normal,
                     color = if (state.isError) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface)
             }
@@ -289,7 +288,11 @@ fun CaptureScreen(
             Text(message, modifier = Modifier.padding(vertical = 8.dp),
                 color = if (state.isError) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant)
         }
-        if (editing) {
+        state.failedSaves.firstOrNull()?.let { id ->
+            Text("Не удалось закончить обработку диктовки. Можно повторить сохранение.", color = MaterialTheme.colorScheme.error)
+            OutlinedButton(onClick = { viewModel.retryFailedSave(id) }) { Text("Повторить сохранение диктовки") }
+        }
+        if (editing && !(compact && confirmed)) {
         Spacer(Modifier.height(10.dp))
         Button(
             onClick = viewModel::save,
@@ -359,18 +362,19 @@ private fun VoiceControl(state: CaptureUiState, compact: Boolean, canRecordAgain
     val amplitude = if (state.isRecording) state.recordingAmplitude else 0f
     val primary = ru.bruce.dispatcherinbox.ui.theme.CaptureAccent
     val saved = Color(0xFF72D397)
-    val glow = if (state.localCommitted) saved else primary
+    val confirmed = state.handedOff || state.localCommitted
+    val glow = if (confirmed) saved else primary
     val buttonTop by androidx.compose.animation.animateColorAsState(
-        if (state.localCommitted) Color(0xFF34734C) else Color(0xFFAF86E1), tween(220), label = "capture-button-top")
+        if (confirmed) Color(0xFF34734C) else Color(0xFFAF86E1), tween(220), label = "capture-button-top")
     val buttonBottom by androidx.compose.animation.animateColorAsState(
-        if (state.localCommitted) Color(0xFF1D4B31) else Color(0xFF604086), tween(220), label = "capture-button-bottom")
+        if (confirmed) Color(0xFF1D4B31) else Color(0xFF604086), tween(220), label = "capture-button-bottom")
     val buttonBorder by androidx.compose.animation.animateColorAsState(
-        if (state.localCommitted) saved.copy(alpha = 0.85f) else primary.copy(alpha = 0.3f), tween(220), label = "capture-button-border")
+        if (confirmed) saved.copy(alpha = 0.85f) else primary.copy(alpha = 0.3f), tween(220), label = "capture-button-border")
     Column(Modifier.fillMaxWidth().padding(top = 8.dp), horizontalAlignment = Alignment.CenterHorizontally) {
         Box(Modifier.size(if (compact) 132.dp else 156.dp).background(
             Brush.radialGradient(listOf(glow.copy(alpha = 0.10f + amplitude * 0.10f), Color.Transparent))),
             contentAlignment = Alignment.Center) {
-            Button(onClick = onClick, enabled = (!state.localCommitted || canRecordAgainAfterCommit) && (!state.isBusy || state.isRecording), shape = CircleShape,
+            Button(onClick = onClick, enabled = (!confirmed || canRecordAgainAfterCommit) && (!state.isBusy || state.isRecording), shape = CircleShape,
                 modifier = Modifier.size(if (compact) 88.dp else 100.dp),
                 contentPadding = androidx.compose.foundation.layout.PaddingValues(0.dp),
                 border = BorderStroke(1.dp, buttonBorder),
@@ -380,12 +384,14 @@ private fun VoiceControl(state: CaptureUiState, compact: Boolean, canRecordAgain
                     val iconState = when {
                         state.isRecording -> "recording"
                         state.isBusy -> "saving"
+                        state.handedOff -> "accepted"
                         state.localCommitted -> "saved"
                         else -> "idle"
                     }
                     Crossfade(targetState = iconState, animationSpec = tween(180), label = "capture-stop-feedback") { visibleState ->
                         when (visibleState) {
                             "saving" -> CircularProgressIndicator(modifier = Modifier.size(30.dp).semantics { contentDescription = "Сохраняем запись" }, color = Color(0xFFF6EFFF), strokeWidth = 3.dp)
+                            "accepted" -> Icon(Icons.Default.Check, "Принято · сохраним и отправим", Modifier.size(34.dp), tint = Color(0xFFD7F5DE))
                             "saved" -> Icon(Icons.Default.Check, "Сохранено на телефоне", Modifier.size(34.dp), tint = Color(0xFFD7F5DE))
                             "recording" -> Icon(Icons.Default.Stop, "Остановить и сохранить", Modifier.size(34.dp))
                             else -> Icon(Icons.Default.Mic, "Начать запись", Modifier.size(34.dp))

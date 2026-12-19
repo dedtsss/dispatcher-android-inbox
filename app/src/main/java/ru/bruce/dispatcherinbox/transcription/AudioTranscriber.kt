@@ -2,6 +2,10 @@ package ru.bruce.dispatcherinbox.transcription
 
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.suspendCancellableCoroutine
+import okhttp3.Call
+import okhttp3.Callback
+import okhttp3.Response
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.MultipartBody
 import okhttp3.OkHttpClient
@@ -33,12 +37,27 @@ class AudioTranscriber(
             .build()
         val request = Request.Builder().url(if (provider == TranscriptionProvider.OPENROUTER) openRouterUrl else openAiUrl)
             .header("Authorization", "Bearer $apiKey").post(body).build()
-        client.newCall(request).execute().use { response ->
-            val payload = response.body?.string().orEmpty()
-            if (!response.isSuccessful) throw IOException("Распознавание отклонено (HTTP ${response.code})")
-            val text = Gson().fromJson(payload, TranscriptionResponse::class.java)?.text.orEmpty()
-            if (text.isEmpty()) throw IOException("Сервис вернул пустой текст распознавания")
-            text
+        suspendCancellableCoroutine { continuation ->
+            val call = client.newCall(request)
+            continuation.invokeOnCancellation { call.cancel() }
+            call.enqueue(object : Callback {
+                override fun onFailure(call: Call, e: IOException) {
+                    continuation.resumeWith(Result.failure(e))
+                }
+
+                override fun onResponse(call: Call, response: Response) {
+                    val result = runCatching {
+                        response.use {
+                            val payload = it.body?.string().orEmpty()
+                            if (!it.isSuccessful) throw IOException("Распознавание отклонено (HTTP ${it.code})")
+                            val text = Gson().fromJson(payload, TranscriptionResponse::class.java)?.text.orEmpty()
+                            if (text.isEmpty()) throw IOException("Сервис вернул пустой текст распознавания")
+                            text
+                        }
+                    }
+                    continuation.resumeWith(result)
+                }
+            })
         }
     }
 

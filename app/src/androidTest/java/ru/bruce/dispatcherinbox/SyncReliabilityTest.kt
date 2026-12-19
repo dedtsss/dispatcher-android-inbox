@@ -86,6 +86,10 @@ class SyncReliabilityTest {
             settings.setAutoSync(true)
             val infos = manager.getWorkInfosForUniqueWork(SyncScheduler.UNIQUE_WORK_NAME).get(10, TimeUnit.SECONDS)
             val work = infos.first { it.state == WorkInfo.State.ENQUEUED }
+            // Путь CaptureSaveWorker: по возврате suspend-функции новое задание уже в базе WorkManager.
+            withTimeout(10000) { scheduler.scheduleAfterCapture() }
+            val afterCapture = manager.getWorkInfosForUniqueWorkFlow(SyncScheduler.UNIQUE_WORK_NAME).first()
+            assertTrue(afterCapture.any { it.id != work.id && it.state == WorkInfo.State.BLOCKED })
             assertEquals("Без network constraint gateway не должен вызываться", 0, calls.get())
             assertEquals(InboxStatus.QUEUED, dao.getById("automatic-network")!!.item.status)
             // Никакого scheduleManual/retry от пользователя: восстанавливается только constraint.

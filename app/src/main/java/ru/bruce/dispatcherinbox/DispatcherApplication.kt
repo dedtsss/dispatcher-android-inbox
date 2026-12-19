@@ -20,23 +20,14 @@ class DispatcherApplication : Application() {
     override fun onCreate() {
         super.onCreate()
         container = AppContainer(this)
+        // До открытия экранов и старта рабочего потока переносим только прежние отмеченные журналы.
+        ru.bruce.dispatcherinbox.capture.CaptureOutbox.sources.forEach { source ->
+            runCatching { ru.bruce.dispatcherinbox.capture.CaptureOutbox.importLegacy(this, source) }
+        }
         kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + kotlinx.coroutines.Dispatchers.IO).launch {
-            SyncScheduler(this@DispatcherApplication, container.settingsRepository).repair()
-            listOf(ru.bruce.dispatcherinbox.data.InboxSource.ASSISTANT, ru.bruce.dispatcherinbox.data.InboxSource.MANUAL).forEach { source ->
-                val captureJournal = java.io.File(filesDir, "capture-$source.json")
-                if (captureJournal.exists()) runCatching {
-                    val json = android.util.AtomicFile(captureJournal).openRead().use {
-                        org.json.JSONObject(it.readBytes().toString(Charsets.UTF_8))
-                    }
-                    if (json.optBoolean("handoffRequested", false)) {
-                        ru.bruce.dispatcherinbox.capture.CaptureSaveWorker.enqueue(
-                            this@DispatcherApplication,
-                            source,
-                            json.getString("captureId"),
-                        ).result.get()
-                    }
-                }
-            }
+            // Восстановление сохранения не зависит от доступности Drive и очереди отправки.
+            ru.bruce.dispatcherinbox.capture.CaptureSaveWorker.recover(this@DispatcherApplication)
+            container.syncScheduler.repair()
         }
     }
 }

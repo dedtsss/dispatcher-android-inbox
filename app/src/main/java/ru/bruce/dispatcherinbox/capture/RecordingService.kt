@@ -61,7 +61,8 @@ class RecordingService : Service() {
         private const val CANCEL = "ru.bruce.dispatcherinbox.CANCEL_RECORDING"
         private const val EXTRA_GENERATION = "recording_generation"
         private var recordingSource = ru.bruce.dispatcherinbox.data.InboxSource.MANUAL
-        private var generation = 0L
+        // Начинаем с нового пространства поколений и после перезапуска процесса.
+        private var generation = java.util.UUID.randomUUID().mostSignificantBits
         private var owner: Any? = null
         private var stopAction: (() -> Unit)? = null
         private var cancelAction: (() -> Unit)? = null

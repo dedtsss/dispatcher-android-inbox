@@ -150,6 +150,7 @@ jobs:
           profile: pixel_2
           script: |
             scripts/upgrade/install-over.sh
+            scripts/upgrade/install-over-published.sh
             adb install -r apk/debug/app-debug.apk
             adb install -r apk/androidTest/debug/app-debug-androidTest.apk
             adb shell pm grant ru.bruce.dispatcherinbox android.permission.RECORD_AUDIO
@@ -162,6 +163,7 @@ jobs:
             adb shell dumpsys window > windows.txt
             adb pull /sdcard/Android/data/ru.bruce.dispatcherinbox/files/catching-evidence ./evidence || true
             grep -q 'OK (' instrumentation.txt
+            test -s evidence/lifecycle-handoff.png
             adb shell am force-stop ru.bruce.dispatcherinbox
             timeout 360s adb shell am instrument -w -e class ru.bruce.dispatcherinbox.ProcessRestartTest ru.bruce.dispatcherinbox.test/androidx.test.runner.AndroidJUnitRunner | tee restart.txt
             adb logcat -d > logcat.txt
@@ -247,7 +249,7 @@ jobs:
             test -n "$schema_version"
             cp "$schema_dir/$schema_version.json" "visual-proof/room-schema-$variant-$schema_version.json"
           done
-          for path in evidence/lifecycle-local-commit.png evidence/lifecycle-recording-with-file.png evidence/lifecycle-*.txt evidence/reboot-*.txt evidence/meter-low.png evidence/meter-loud.png evidence/meter-*.txt instrumentation.txt restart.txt reboot-seed.txt reboot-verify.txt reboot-jobs.txt sync-reliability.txt installed-package.txt release/source-head.txt release/certificate.txt release/package.txt upgrade-evidence/*-verify.txt upgrade-evidence/*-before-upgrade.txt upgrade-evidence/v2-debug-writer-*.txt; do
+          for path in evidence/lifecycle-local-commit.png evidence/lifecycle-handoff.png evidence/lifecycle-recording-with-file.png evidence/lifecycle-*.txt evidence/reboot-*.txt evidence/meter-low.png evidence/meter-loud.png evidence/meter-*.txt instrumentation.txt restart.txt reboot-seed.txt reboot-verify.txt reboot-jobs.txt sync-reliability.txt installed-package.txt release/source-head.txt release/certificate.txt release/package.txt upgrade-evidence/*-verify.txt upgrade-evidence/*-before-upgrade.txt upgrade-evidence/published-v0615-proof.txt upgrade-evidence/v2-debug-writer-*.txt; do
             [ ! -f "$path" ] || cp "$path" visual-proof/
           done
           python3 - <<'PYTHON'

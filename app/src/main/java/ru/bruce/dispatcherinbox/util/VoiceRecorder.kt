@@ -67,6 +67,6 @@ class VoiceRecorder(private val context: Context) {
         recorder = null
         outputFile = null
         startedAtElapsedRealtime = null
-        file?.delete()
+        check(file == null || !file.exists() || file.delete()) { "Не удалось удалить временный файл текущей диктовки" }
     }
 }

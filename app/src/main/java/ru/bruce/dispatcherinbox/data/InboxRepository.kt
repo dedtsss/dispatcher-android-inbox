@@ -19,6 +19,8 @@ class InboxRepository(
 
     fun newVoiceFile() = attachmentStore.newVoiceFile()
 
+    suspend fun makeVoiceDurable(file: java.io.File) = attachmentStore.makeVoiceDurable(file)
+
     suspend fun voiceDraft(file: java.io.File) = attachmentStore.createVoiceDraft(file)
 
     suspend fun save(

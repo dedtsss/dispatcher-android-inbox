@@ -17,7 +17,7 @@ class AttachmentStore(private val context: Context) {
     private val itemsDir = File(context.filesDir, "inbox-items")
 
     suspend fun stage(uri: Uri): AttachmentDraft = withContext(Dispatchers.IO) {
-        stagingDir.mkdirs()
+        DurableFiles.ensureDirectory(stagingDir)
         val metadata = readMetadata(context.contentResolver, uri)
         val safeName = sanitizeFileName(metadata.name ?: "attachment")
         val id = UUID.randomUUID().toString()
@@ -37,6 +37,7 @@ class AttachmentStore(private val context: Context) {
                     output.fd.sync()
                 }
             } ?: error("Не удалось открыть выбранный файл")
+            syncStagingDirectories()
         } catch (error: Exception) {
             target.delete()
             throw error
@@ -53,7 +54,7 @@ class AttachmentStore(private val context: Context) {
     }
 
     suspend fun createVoiceDraft(file: File): AttachmentDraft = withContext(Dispatchers.IO) {
-        require(file.exists() && file.length() > 0) { "Аудиозапись пуста" }
+        makeVoiceDurable(file)
         AttachmentDraft(
             localPath = file.absolutePath,
             mimeType = "audio/mp4",
@@ -67,14 +68,26 @@ class AttachmentStore(private val context: Context) {
         withContext(Dispatchers.IO) {
             val source = File(draft.localPath)
             require(source.exists()) { "Локальный файл больше недоступен" }
-            val targetDir = File(itemsDir, itemId).apply { mkdirs() }
+            val targetDir = File(itemsDir, itemId).also(DurableFiles::ensureDirectory)
             val fileName = "${draft.id}-${sanitizeFileName(draft.originalName ?: source.name)}"
             val target = File(targetDir, fileName)
-            FileInputStream(source).use { input ->
-                FileOutputStream(target).use { output ->
-                    input.copyTo(output)
-                    output.fd.sync()
+            val digest = MessageDigest.getInstance("SHA-256")
+            val checksum = try {
+                java.security.DigestInputStream(FileInputStream(source), digest).use { input ->
+                    FileOutputStream(target).use { output ->
+                        check(input.copyTo(output) == draft.sizeBytes) { "Размер исходного файла изменился" }
+                        output.fd.sync()
+                    }
                 }
+                DurableFiles.syncDirectory(targetDir)
+                DurableFiles.syncDirectory(itemsDir)
+                DurableFiles.syncDirectory(context.filesDir)
+                digest.digest().joinToString("") { "%02x".format(it) }.also {
+                    check(draft.checksum == null || it == draft.checksum) { "Исходный файл изменился после выбора" }
+                }
+            } catch (e: Exception) {
+                target.delete()
+                throw e
             }
             InboxAttachmentEntity(
                 id = draft.id,
@@ -83,7 +96,7 @@ class AttachmentStore(private val context: Context) {
                 mimeType = draft.mimeType,
                 originalName = draft.originalName,
                 sizeBytes = target.length(),
-                checksum = draft.checksum,
+                checksum = checksum,
             )
         }
 
@@ -115,8 +128,20 @@ class AttachmentStore(private val context: Context) {
     }
 
     fun newVoiceFile(): File {
-        stagingDir.mkdirs()
-        return File(stagingDir, "voice-${System.currentTimeMillis()}.m4a")
+        DurableFiles.ensureDirectory(stagingDir)
+        return File(stagingDir, "voice-${UUID.randomUUID()}.m4a")
+    }
+
+    suspend fun makeVoiceDurable(file: File) = withContext(Dispatchers.IO) {
+        require(file.isFile && file.length() > 0) { "Аудиозапись пуста" }
+        check(file.parentFile == stagingDir) { "Аудио находится вне каталога записи" }
+        FileOutputStream(file, true).use { it.fd.sync() }
+        syncStagingDirectories()
+    }
+
+    private fun syncStagingDirectories() {
+        DurableFiles.syncDirectory(stagingDir)
+        DurableFiles.syncDirectory(context.filesDir)
     }
 
     private fun readMetadata(resolver: ContentResolver, uri: Uri): FileMetadata {

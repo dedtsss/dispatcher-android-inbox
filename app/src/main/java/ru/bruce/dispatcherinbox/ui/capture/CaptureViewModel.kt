@@ -10,6 +10,9 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.filter
+import kotlinx.coroutines.flow.flowOn
+import ru.bruce.dispatcherinbox.capture.CaptureOutbox
+import ru.bruce.dispatcherinbox.capture.CaptureSaveWorker
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -43,6 +46,7 @@ data class CaptureUiState(
     val isError: Boolean = false,
     val localCommitted: Boolean = false,
     val handedOff: Boolean = false,
+    val failedSaves: List<String> = emptyList(),
     val savedOriginalBytes: Long = 0,
     val defaultOpenMode: String? = null,
     val recentItems: List<InboxItemWithAttachments> = emptyList(),
@@ -72,9 +76,9 @@ internal class CaptureSession(
     private var stopping = false
     private var attachmentImportJob: kotlinx.coroutines.Job? = null
     private var rawVoicePath: String? = null
-    private val journal = android.util.AtomicFile(java.io.File(application.filesDir, "capture-$source.json"))
+    private val journal = CaptureOutbox.draft(application, source)
     private var lastSavedId: String? = null
-    val isCommitted get() = (committedId.value != null || state.value.localCommitted) && source == InboxSource.ASSISTANT
+    val isCommitted get() = committedId.value != null && source == InboxSource.ASSISTANT
 
     init { restoreDraft() }
 
@@ -86,8 +90,9 @@ internal class CaptureSession(
                 .put("mime", d.mimeType).put("size", d.sizeBytes).put("checksum", d.checksum))
         } })
         val stream = journal.startWrite()
-        try { stream.write(json.toString().toByteArray()); journal.finishWrite(stream) }
+        try { stream.write(json.toString().toByteArray(Charsets.UTF_8)); stream.fd.sync(); journal.finishWrite(stream) }
         catch (error: Exception) { journal.failWrite(stream); throw error }
+        check(CaptureOutbox.read(journal).toString() == json.toString()) { "Запись журнала не подтверждена" }
     }.onFailure {
         localState.value = localState.value.copy(isError = true, statusMessage = "Не удалось записать журнал черновика: ${it.message}")
     }.isSuccess
@@ -112,7 +117,7 @@ internal class CaptureSession(
                 handedOff = false,
                 statusMessage = when {
                     failedHandoff -> "Не удалось сохранить запись. Черновик доступен — нажмите «Сохранить» для повтора"
-                    pendingHandoff -> "Принято · сохраним и отправим"
+                    pendingHandoff -> "Восстановлен черновик. Передача в очередь не подтверждена"
                     else -> "Восстановлен локальный черновик. Проверьте состав и аудио перед сохранением"
                 }, isError = failedHandoff || path != null)
         }.onFailure { localState.value = localState.value.copy(statusMessage = "Не удалось прочитать черновик. Исходные файлы сохранены", isError = true) }
@@ -127,7 +132,8 @@ internal class CaptureSession(
         localState,
         settingsRepository.settings,
         repository.items,
-    ) { local, settings, items ->
+        CaptureOutbox.changes.map { CaptureOutbox.failed(application, source) }.flowOn(Dispatchers.IO),
+    ) { local, settings, items, failed ->
         val saved = lastSavedId?.let { id -> items.firstOrNull { it.item.id == id } }
         val waitingForDrive = settings.driveAccount.isBlank() && saved != null && saved.item.status != InboxStatus.SYNCED
         val syncMessage = if (waitingForDrive) "На телефоне · Ждёт Drive" else when (saved?.item?.status) {
@@ -138,7 +144,12 @@ internal class CaptureSession(
             else -> local.statusMessage
         }
         local.copy(
-            statusMessage = if (local.localCommitted || (local.handedOff && saved != null)) "Сохранено на телефоне" else syncMessage,
+            failedSaves = failed,
+            statusMessage = when {
+                local.handedOff -> "Принято · сохраним и отправим"
+                local.localCommitted -> "Сохранено на телефоне"
+                else -> syncMessage
+            },
             isError = !(local.localCommitted || (local.handedOff && saved != null)) && ((!waitingForDrive && saved?.item?.status == InboxStatus.ERROR) || local.isError),
             localCommitted = local.localCommitted || saved != null,
             savedOriginalBytes = if (saved != null)
@@ -157,6 +168,7 @@ internal class CaptureSession(
     )
 
     fun setText(value: String) {
+        if (stopping || isCommitted) return
         if (value != localState.value.text) { lastSavedId = null; captureId = java.util.UUID.randomUUID().toString() }
         localState.value = localState.value.copy(text = value, statusMessage = null, isError = false, localCommitted = false)
         persistDraft()
@@ -166,9 +178,10 @@ internal class CaptureSession(
         addAttachments(listOf(uri))
     }
 
-    fun beginFileSelection() { fileSelection = kotlinx.coroutines.CompletableDeferred() }
+    fun beginFileSelection() { if (!stopping && !isCommitted) fileSelection = kotlinx.coroutines.CompletableDeferred() }
 
     fun addAttachments(uris: List<Uri>) {
+        if (isCommitted || (stopping && fileSelection?.isCompleted != false)) return
         val selectedUris = uris.distinct()
         if (selectedUris.isEmpty()) { fileSelection?.complete(Unit); return }
         lastSavedId = null
@@ -207,10 +220,13 @@ internal class CaptureSession(
     }
 
     fun removeAttachment(draft: AttachmentDraft) {
+        if (stopping || isCommitted || localState.value.isBusy) return
         captureId = java.util.UUID.randomUUID().toString()
-        sessionScope.launch {
+        localState.value = localState.value.copy(isBusy = true)
+        attachmentImportJob = sessionScope.launch {
             repository.discardDraft(draft)
             localState.value = localState.value.copy(
+                isBusy = stopping,
                 attachments = localState.value.attachments - draft,
                 statusMessage = null,
             )
@@ -219,7 +235,7 @@ internal class CaptureSession(
     }
 
     fun startRecording() {
-        if (localState.value.isRecording || localState.value.isBusy || committedId.value != null && source == InboxSource.ASSISTANT) return
+        if (stopping || localState.value.isRecording || localState.value.isBusy || isCommitted) return
         lastSavedId = null
         captureId = java.util.UUID.randomUUID().toString()
         runCatching {
@@ -277,7 +293,7 @@ internal class CaptureSession(
         sessionScope.launch {
             try {
                 val file = withContext(Dispatchers.IO) { recorder.stop() }
-                withContext(Dispatchers.IO) { java.io.FileOutputStream(file, true).use { it.fd.sync() } }
+                repository.makeVoiceDurable(file)
                 ru.bruce.dispatcherinbox.capture.RecordingService.saving(application, this@CaptureSession, fileSelection?.isCompleted == false)
                 audioFeedback.playStopSound()
                 val voice = AttachmentDraft(
@@ -295,16 +311,25 @@ internal class CaptureSession(
                 attachmentImportJob?.join()
                 check(!attachmentImportFailed) { "Аудио сохранено в черновике. Не все выбранные файлы добавлены: повторите выбор файла или сохраните доступный состав" }
                 check(persistDraft(handoffRequested = true)) { "Не удалось закрепить передачу записи. Черновик оставлен открытым" }
+                val id = captureId
                 withContext(Dispatchers.IO) {
-                    ru.bruce.dispatcherinbox.capture.CaptureSaveWorker.enqueue(application, source, captureId).result.get()
+                    CaptureOutbox.seal(application, source, id)
+                    CaptureSaveWorker.enqueue(application, source, id)
                 }
-                lastSavedId = captureId
-                localState.value = localState.value.copy(isBusy = false, handedOff = true,
-                    statusMessage = "Принято · сохраним и отправим", isError = false)
-                ru.bruce.dispatcherinbox.capture.RecordingService.end(application, this@CaptureSession)
+                lastSavedId = id
+                if (source == InboxSource.ASSISTANT) committedId.value = id
+                releaseEditor()
+                localState.value = CaptureUiState(handedOff = source == InboxSource.ASSISTANT,
+                    statusMessage = "Принято · сохраним и отправим")
             } catch (error: Exception) {
-                // Если очередь не приняла запрос, журнал остаётся черновиком и панель не закрывается.
-                persistDraft(handoffRequested = false)
+                // Если снимок уже изъят из редактора, повтор использует тот же номер и те же оригиналы.
+                if (CaptureOutbox.pending(application, source, captureId).baseFile.isFile) {
+                    val id = captureId
+                    CaptureOutbox.noteFailure(id)
+                    releaseEditor()
+                    localState.value = CaptureUiState()
+                    withContext(Dispatchers.IO) { CaptureOutbox.fail(application, id, error) }
+                } else persistDraft(handoffRequested = false)
                 rawVoicePath?.let { path ->
                     val file = java.io.File(path)
                     if (file.exists() && localState.value.attachments.none { it.localPath == path }) {
@@ -313,10 +338,12 @@ internal class CaptureSession(
                         persistDraft()
                     }
                 }
-                ru.bruce.dispatcherinbox.capture.RecordingService.end(application, this@CaptureSession)
-                audioFeedback.playErrorSound()
                 showError(error.message ?: "Не удалось сохранить запись")
-            } finally { stopping = false }
+                audioFeedback.playErrorSound()
+            } finally {
+                stopping = false
+                ru.bruce.dispatcherinbox.capture.RecordingService.end(application, this@CaptureSession)
+            }
         }
     }
 
@@ -331,7 +358,10 @@ internal class CaptureSession(
                 withContext(Dispatchers.IO) { recorder.cancel() }
                 rawVoicePath = null
                 captureId = java.util.UUID.randomUUID().toString()
-                check(persistDraft()) { "Текстовый черновик не удалось обновить. Повторите отмену" }
+                if (localState.value.text.isEmpty() && localState.value.attachments.isEmpty()) {
+                    journal.delete()
+                    check(!journal.baseFile.exists()) { "Не удалось очистить журнал отменённой диктовки" }
+                } else check(persistDraft()) { "Текстовый черновик не удалось обновить. Повторите отмену" }
                 ru.bruce.dispatcherinbox.capture.RecordingService.end(application, this@CaptureSession)
                 localState.value = localState.value.copy(isBusy = false, statusMessage = "Запись отменена. Текст и вложения сохранены", isError = false)
             } catch (error: Exception) {
@@ -341,16 +371,20 @@ internal class CaptureSession(
         }
     }
 
-    fun acknowledgeHandoff() {
-        if (localState.value.handedOff) localState.value = localState.value.copy(handedOff = false)
+    private fun releaseEditor() {
+        captureId = java.util.UUID.randomUUID().toString()
+        rawVoicePath = null
+        fileSelection = null
+        attachmentImportJob = null
+        attachmentImportFailed = false
     }
 
-    fun refreshSaveError() {
-        if (java.io.File(application.filesDir, "capture-save-failed-$captureId").exists()) {
-            localState.value = localState.value.copy(
-                isBusy = false, handedOff = false, isError = true,
-                statusMessage = "Не удалось сохранить запись. Черновик доступен — нажмите «Повторить сохранение»",
-            )
+    fun retryFailedSave(id: String) {
+        if (id !in CaptureOutbox.failed(application, source)) return
+        CaptureOutbox.clearFailure(application, id)
+        sessionScope.launch {
+            try { CaptureSaveWorker.enqueue(application, source, id, retry = true) }
+            catch (e: Exception) { CaptureOutbox.fail(application, id, e) }
         }
     }
 
@@ -441,8 +475,7 @@ class CaptureViewModel(
     fun startRecording() = session.startRecording()
     fun stopRecordingAndSave() = session.stopRecordingAndSave()
     fun cancelRecording() = session.cancelRecording()
-    fun acknowledgeHandoff() = session.acknowledgeHandoff()
-    fun refreshSaveError() = session.refreshSaveError()
+    fun retryFailedSave(id: String) = session.retryFailedSave(id)
     fun onAudioPermissionDenied() = session.onAudioPermissionDenied()
     fun save() = session.save()
     companion object { private val sessions = mutableMapOf<String, CaptureSession>() }

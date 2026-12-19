@@ -1,6 +1,16 @@
 package ru.bruce.dispatcherinbox.transcription
 
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.async
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.Dispatchers
+import okhttp3.EventListener
+import okhttp3.Call
+import okhttp3.OkHttpClient
+import okhttp3.mockwebserver.SocketPolicy
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
 import org.junit.Assert.assertEquals
@@ -44,6 +54,30 @@ class AudioTranscriberTest {
             assertEquals("Bearer fake-key", request.getHeader("Authorization"))
             assertTrue(request.body.readUtf8().contains("gpt-4o-transcribe"))
             assertEquals("Точная фраза.", result)
+        } finally {
+            audio.delete()
+            server.shutdown()
+        }
+    }
+
+    @Test fun cancellingHungTranscriptionCancelsActualNetworkCall() = runBlocking {
+        val server = MockWebServer()
+        server.enqueue(MockResponse().setSocketPolicy(SocketPolicy.NO_RESPONSE))
+        server.start()
+        val cancelled = CountDownLatch(1)
+        val client = OkHttpClient.Builder().eventListener(object : EventListener() {
+            override fun canceled(call: Call) { cancelled.countDown() }
+        }).build()
+        val audio = File.createTempFile("synthetic-cancel-", ".m4a").apply { writeBytes(byteArrayOf(1, 2)) }
+        try {
+            val request = async {
+                AudioTranscriber(client = client, openAiUrl = server.url("/").toString())
+                    .transcribe(audio, TranscriptionProvider.OPENAI, "fake-key")
+            }
+            try {
+                assertTrue(withContext(Dispatchers.IO) { server.takeRequest(5, TimeUnit.SECONDS) != null })
+            } finally { request.cancelAndJoin() }
+            assertTrue(withContext(Dispatchers.IO) { cancelled.await(3, TimeUnit.SECONDS) })
         } finally {
             audio.delete()
             server.shutdown()
