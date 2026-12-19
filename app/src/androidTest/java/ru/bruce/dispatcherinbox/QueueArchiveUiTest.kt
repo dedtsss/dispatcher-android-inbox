@@ -8,11 +8,14 @@ import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.hasClickAction
+import androidx.compose.ui.test.hasContentDescription
+import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createEmptyComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performScrollToIndex
 import androidx.test.platform.app.InstrumentationRegistry
 import androidx.test.uiautomator.By
@@ -151,10 +154,15 @@ class QueueArchiveUiTest {
                 entries.drop(1).forEach {
                     assertNull("Очистка затронула неподтверждённую запись", container.dao.getById(it.id)!!.item.archivedAt)
                 }
-                val archivedSent = By.descContains("$prefix-sent. В архиве · Отправлено")
-                checkNotNull(device.wait(Until.findObject(archivedSent), 3000)).click()
-                assertTrue(device.wait(Until.hasObject(By.text("Вернуть в очередь")), 5000))
-                compose.onNode(hasText("Вернуть в очередь") and hasClickAction()).performClick()
+                // Проверяем действия именно выбранной строки в объединённом дереве Compose.
+                val headerAction = hasTestTag("queue-header-${sent.id}") and
+                    hasContentDescription("${sent.id}. В архиве · Отправлено", substring = true) and hasClickAction()
+                compose.onNode(headerAction).assertExists("Архив: нет действия раскрытия выбранной записи")
+                    .performScrollTo().assertIsDisplayed().performClick()
+                val restoreAction = hasTestTag("queue-restore-${sent.id}") and
+                    hasText("Вернуть в очередь") and hasClickAction()
+                compose.onNode(restoreAction).assertExists("Архив: выбранная запись раскрылась без действия возврата")
+                    .performScrollTo().assertIsDisplayed().performClick()
                 val afterRestore = withTimeout(5000) {
                     container.dao.observeAll().first { rows ->
                         rows.any { it.item.id == "$prefix-sent" && it.item.archivedAt == null }

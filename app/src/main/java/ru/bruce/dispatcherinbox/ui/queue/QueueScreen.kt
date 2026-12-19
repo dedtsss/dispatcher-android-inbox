@@ -142,6 +142,7 @@ private fun QueueCard(
         Column {
             Column(
                 Modifier.fillMaxWidth().heightIn(min = 80.dp)
+                    .testTag("queue-header-${item.id}")
                     .semantics {
                         contentDescription = "${typeDescriptions.joinToString()}. $summary. " +
                             (if (archived) "В архиве · " else "") + delivery.label
@@ -198,7 +199,10 @@ private fun QueueCard(
                 item.originalsDeletedAt?.let { Text("Локальные копии файлов очищены: ${formatTime(it)}. Метаданные сохранены.",
                     style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
                 if (archived) {
-                    TextButton(onClick = { onRestore(item.id) }, modifier = Modifier.heightIn(min = 48.dp)) {
+                    TextButton(
+                        onClick = { onRestore(item.id) },
+                        modifier = Modifier.heightIn(min = 48.dp).testTag("queue-restore-${item.id}"),
+                    ) {
                         Icon(Icons.Default.Undo, contentDescription = null); Text("Вернуть в очередь")
                     }
                 } else if (item.status == InboxStatus.ERROR || item.status == InboxStatus.QUEUED) {
