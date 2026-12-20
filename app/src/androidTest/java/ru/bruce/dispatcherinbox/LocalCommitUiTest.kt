@@ -68,29 +68,53 @@ class LocalCommitUiTest {
                 model.addAttachment(Uri.parse("content://ru.bruce.dispatcherinbox.test.originals/original"))
             }
             val draft = withTimeout(10000) { model.state.first { !it.isBusy && it.attachments.size == 1 }.attachments.single() }
-            val original = File(draft.localPath).readBytes()
-            assertTrue(File(draft.localPath).delete()) // Только тестовый staging, имитация реального сбоя копирования.
-            assertTrue(device.wait(Until.hasObject(By.text("Сохранить")), 10000))
-            device.findObject(By.text("Сохранить")).click()
-            assertTrue(device.wait(Until.hasObject(By.text("Локальный файл больше недоступен")), 10000))
-            assertEquals(Lifecycle.State.RESUMED, scenario.state)
-            assertEquals(marker, model.state.value.text)
-            assertEquals(draft, model.state.value.attachments.single())
-            assertTrue(container.dao.observeAll().first().none { it.item.text == marker })
-            proof("assistant-save-failure")
-            scenario.recreate()
-            awaitPanel()
-            assertEquals(marker, model.state.value.text)
-            File(draft.localPath).writeBytes(original)
-            // Два вызова в одном main-loop: busy выставляется до запуска coroutine.
-            scenario.onActivity { model.save(); model.save() }
-            val saved = awaitSaved(marker)
-            awaitClosed(scenario)
-            assertArrayEquals(original, File(saved.attachments.single().localPath).readBytes())
-            assertEquals("queued", saved.item.status)
-            assertEquals(1, container.dao.observeAll().first().count { it.item.text == marker })
-            assertTrue("Не вернулись к предыдущему приложению", device.wait(Until.hasObject(By.pkg("com.android.settings")), 10000))
-            proof("assistant-returned")
+            val staged = File(draft.localPath)
+            val original = staged.readBytes()
+            assertEquals(File(context.filesDir, "inbox-staging").canonicalFile, staged.canonicalFile.parentFile)
+            assertArrayEquals(byteArrayOf(0, 1, -1, 10, 42), original)
+            try {
+                assertTrue(File(draft.localPath).delete()) // Только тестовый staging, имитация реального сбоя копирования.
+                assertTrue(device.wait(Until.hasObject(By.text("Сохранить")), 10000))
+                device.findObject(By.text("Сохранить")).click()
+                assertTrue(device.wait(Until.hasObject(By.text("Локальный файл больше недоступен")), 10000))
+                assertEquals(Lifecycle.State.RESUMED, scenario.state)
+                assertEquals(marker, model.state.value.text)
+                assertEquals(draft, model.state.value.attachments.single())
+                assertTrue(container.dao.observeAll().first().none { it.item.text == marker })
+                proof("assistant-save-failure")
+                scenario.recreate()
+                awaitPanel()
+                assertEquals(marker, model.state.value.text)
+                File(draft.localPath).writeBytes(original)
+                // Два вызова в одном main-loop: busy выставляется до запуска coroutine.
+                scenario.onActivity { model.save(); model.save() }
+                val saved = awaitSaved(marker)
+                awaitClosed(scenario)
+                assertArrayEquals(original, File(saved.attachments.single().localPath).readBytes())
+                assertEquals("queued", saved.item.status)
+                assertEquals(1, container.dao.observeAll().first().count { it.item.text == marker })
+                assertTrue("Не вернулись к предыдущему приложению", device.wait(Until.hasObject(By.pkg("com.android.settings")), 10000))
+                proof("assistant-returned")
+            } finally {
+                // При упавшем UI-утверждении не оставляем следующим тестам
+                // намеренно повреждённое вложение. Остальные файлы и записи не трогаем.
+                val settled = kotlinx.coroutines.withTimeoutOrNull(5000) { model.state.first { !it.isBusy } }
+                if (settled != null && !settled.localCommitted && !settled.isRecording &&
+                    settled.attachments.any { it.id == draft.id }) {
+                    if (!staged.isFile) staged.writeBytes(original)
+                    instrumentation.runOnMainSync {
+                        val current = model.state.value
+                        if (!current.isBusy && !current.isRecording && !current.localCommitted) {
+                            if (current.attachments.any { it.id == draft.id }) model.removeAttachment(draft)
+                            if (current.text == marker) model.setText("")
+                        }
+                    }
+                    val cleaned = kotlinx.coroutines.withTimeoutOrNull(5000) {
+                        model.state.first { state -> state.attachments.none { it.id == draft.id } && state.text != marker && !state.isBusy }
+                    }
+                    if (cleaned == null) android.util.Log.w("CatchingLocalCommitQA", "Не удалось очистить собственную фикстуру ассистента")
+                }
+            }
         }
     }
 
@@ -122,7 +146,7 @@ class LocalCommitUiTest {
             assertTrue(device.wait(Until.hasObject(By.desc("Начать запись")), 10000))
             for (tab in listOf("Настройки", "Очередь")) {
                 device.findObjects(By.text(tab)).last().click()
-                val evidence = if (tab == "Настройки") "Версия и обновления" else "Последние локальные записи"
+                val evidence = if (tab == "Настройки") "Версия и обновления" else "Очередь доставки"
                 assertTrue(device.wait(Until.hasObject(By.text(evidence)), 10000))
                 proof(if (tab == "Настройки") "settings" else "queue")
                 scenario.recreate()

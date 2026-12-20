@@ -170,6 +170,7 @@ fun CaptureScreen(
     }
 
     val editing = textExpanded || state.text.isNotEmpty() || state.attachments.isNotEmpty()
+    val compactSaveFooter = compact && editing && !confirmed
     val scroll = rememberScrollState()
     // Показываем последний снимок вверху, не оставляем его за голосовой панелью
     // и полем текста. Другие вложения остаются в стандартном списке.
@@ -182,9 +183,16 @@ fun CaptureScreen(
     val availableHeight = maxHeight
     val fullDiameter = ((maxWidth - 40.dp) * 0.60f).coerceIn(176.dp, 224.dp)
     val shortScreen = !compact && availableHeight < fullDiameter + 480.dp
+    Column(Modifier.fillMaxWidth()) {
     Column(
         modifier = Modifier
-            .then(if (compact) Modifier.wrapContentHeight() else Modifier.fillMaxSize())
+            .then(when {
+                // Сначала измеряется нижняя кнопка, а прокручиваемая часть
+                // занимает остаток высоты после клавиатуры и системных отступов.
+                compactSaveFooter -> Modifier.weight(1f, fill = false)
+                compact -> Modifier.wrapContentHeight()
+                else -> Modifier.fillMaxSize()
+            })
             .verticalScroll(scroll)
             .then(if (compact) Modifier else Modifier.heightIn(min = availableHeight))
             .padding(horizontal = if (compact) 18.dp else 20.dp, vertical = 14.dp),
@@ -322,22 +330,18 @@ fun CaptureScreen(
             Text(message, modifier = Modifier.padding(vertical = 8.dp),
                 color = if (state.isError) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant)
         }
-        if (editing && !(compact && confirmed)) {
-        Spacer(Modifier.height(10.dp))
-        Button(
-            onClick = viewModel::save,
-            enabled = !state.isBusy && !state.isRecording &&
-                (state.text.isNotBlank() || state.attachments.isNotEmpty()),
-            modifier = Modifier.fillMaxWidth(),
-            contentPadding = ButtonDefaults.ContentPadding,
-        ) {
-            Text(if (state.isBusy) "Сохраняем…" else if (state.isError) "Повторить сохранение" else "Сохранить")
-        }
-
+        if (editing && !compact) {
+            Spacer(Modifier.height(10.dp))
+            CaptureSaveAction(state, viewModel::save)
         }
 
         if (!compact && !editing) Spacer(Modifier.weight(1f))
         Spacer(Modifier.height(if (compact) 18.dp else 8.dp))
+    }
+    if (compactSaveFooter) {
+        CaptureSaveAction(state, viewModel::save,
+            modifier = Modifier.padding(start = 18.dp, end = 18.dp, top = 6.dp, bottom = 10.dp).heightIn(min = 48.dp))
+    }
     }
     if (compact) {
         IconButton(
@@ -347,6 +351,19 @@ fun CaptureScreen(
             Icon(Icons.Default.Close, "Закрыть ассистент")
         }
     }
+    }
+}
+
+@Composable
+private fun CaptureSaveAction(state: CaptureUiState, onSave: () -> Unit, modifier: Modifier = Modifier) {
+    Button(
+        onClick = onSave,
+        enabled = !state.isBusy && !state.isRecording &&
+            (state.text.isNotBlank() || state.attachments.isNotEmpty()),
+        modifier = modifier.fillMaxWidth(),
+        contentPadding = ButtonDefaults.ContentPadding,
+    ) {
+        Text(if (state.isBusy) "Сохраняем…" else if (state.isError) "Повторить сохранение" else "Сохранить")
     }
 }
 
