@@ -16,7 +16,7 @@ class TabTransitionTest {
     @Test fun ordinaryTabsAndBackCompleteWithoutFade() {
         val capture = "Начать запись"
         fun selector(label: String) = if (label == capture) hasContentDescription(label) else hasText(label)
-        val queue = "Последние локальные записи"
+        val queue = "Очередь доставки"
         val settings = "Версия и обновления"
         compose.onNode(selector(capture)).assertIsDisplayed()
         compose.mainClock.autoAdvance = false

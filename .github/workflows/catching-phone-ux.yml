@@ -1,4 +1,4 @@
-name: CatCatching · разрешение на системный снимок
+name: CatCatching · проверка девяти сбоев после снимка
 on:
   push:
     branches: [qa/catching-phone-ux]
@@ -7,7 +7,7 @@ permissions:
 jobs:
   focused:
     runs-on: ubuntu-latest
-    timeout-minutes: 18
+    timeout-minutes: 24
     steps:
       - uses: actions/checkout@v4
         with:
@@ -40,12 +40,16 @@ jobs:
             adb shell pm grant ru.bruce.dispatcherinbox android.permission.POST_NOTIFICATIONS
             scripts/ci/prepare-android-offline.sh catching-phase-offline.txt
             scripts/ci/check-projection-consent.sh
+            adb shell am force-stop ru.bruce.dispatcherinbox
+            bash scripts/ci/check-android-after-projection.sh
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: catching-projection-system-proof
+          name: catching-after-projection-proof
           path: |
             projection-system.txt
+            post-projection.txt
+            post-projection-logcat.txt
             catching-phase-offline.txt
             evidence/projection-consent-phases.txt
             evidence/projection-consent-logcat.txt
