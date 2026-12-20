@@ -19,6 +19,7 @@ import org.junit.Test
 import ru.bruce.dispatcherinbox.assistant.AssistantEntryActivity
 import ru.bruce.dispatcherinbox.capture.CaptureOutbox
 import ru.bruce.dispatcherinbox.data.InboxSource
+import ru.bruce.dispatcherinbox.ui.capture.ASSISTANT_SCREEN_CAPTURE_ACTION
 import java.io.File
 import kotlin.math.abs
 
@@ -49,7 +50,10 @@ class ProjectionConsentDeviceTest {
         fun phase(value: String) { trace.appendText("$value\n"); android.util.Log.i("CatchingProjectionQA", value) }
         fun node(selector: BySelector, step: String, timeout: Long = 12000): UiObject2 =
             checkNotNull(device.wait(Until.findObject(selector), timeout)) { "$step · пакет окна: ${device.currentPackageName}" }
-        val shotButton = By.pkg(pkg).desc("Снимок экрана").clickable(true)
+        // Compose предоставляет идентификатор без android-приставки «package:id/».
+        // Кликабельность нужно проверять отдельно, а не терять узел фильтром.
+        val shotButton = By.res(ASSISTANT_SCREEN_CAPTURE_ACTION).pkg(pkg)
+        val shotCaption = By.pkg(pkg).text("Снимок экрана")
         val preview = By.pkg(pkg).desc("Предпросмотр снимка")
         val spinner = By.res(sys, "screen_share_mode_spinner")
         val primary = By.pkg(sys).res("android", "button1")
@@ -103,7 +107,7 @@ class ProjectionConsentDeviceTest {
             val shot = device.wait(Until.findObject(shotButton), 6000)
             if (shot == null) {
                 val scroll = device.findObjects(By.pkg(pkg).scrollable(true)).map { it.visibleBounds }
-                phase("repeat_missing dp=${width}x$height preview=$bounds scroll=$scroll")
+                phase("repeat_missing dp=${width}x$height preview=$bounds scroll=$scroll label=${device.hasObject(shotCaption)}")
                 error("Повторный снимок не виден рядом с предпросмотром на $width dp")
             }
             val shotBounds = shot.visibleBounds
@@ -125,7 +129,18 @@ class ProjectionConsentDeviceTest {
             ActivityScenario.launch(ProjectionFixtureActivity::class.java).use { fixture ->
                 node(By.pkg(pkg).desc("Контрольный экран Catching"), "Синтетическое окно")
                 fixture.onActivity { it.startActivity(Intent(it, AssistantEntryActivity::class.java).setAction(Intent.ACTION_ASSIST)) }
-                node(shotButton, "Кнопка помощника").click()
+                val firstAction = device.wait(Until.findObject(shotButton), 12000)
+                if (firstAction == null) {
+                    phase("first-action-missing label=${device.hasObject(shotCaption)} panel=${device.hasObject(By.pkg(pkg).desc("Закрыть ассистент"))}")
+                    error("Кнопка помощника не найдена по идентификатору Android")
+                }
+                val firstBounds = firstAction.visibleBounds
+                phase("first-action bounds=$firstBounds clickable=${firstAction.isClickable} enabled=${firstAction.isEnabled}")
+                assertTrue("Первый снимок должен быть доступным действием", firstAction.isClickable && firstAction.isEnabled)
+                assertTrue("Первый снимок должен быть видим целиком (48×48 dp): $firstBounds",
+                    firstBounds.left >= 0 && firstBounds.right <= 720 && firstBounds.top >= 0 &&
+                        firstBounds.bottom <= 1280 && firstBounds.width() >= 96 && firstBounds.height() >= 96)
+                firstAction.click()
                 node(spinner, "Системный диалог выбора захвата").click()
                 // Локаль стандартного AOSP CI en-US; нажимаем доступное действие, а не координату.
                 val entireScreen = By.pkg(sys).text("Entire screen")

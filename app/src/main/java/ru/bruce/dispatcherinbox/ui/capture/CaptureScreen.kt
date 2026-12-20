@@ -82,10 +82,11 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.stateDescription
-import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.testTagsAsResourceId
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -349,18 +350,21 @@ fun CaptureScreen(
     }
 }
 
+internal const val ASSISTANT_SCREEN_CAPTURE_ACTION = "catching_assistant_screen_capture"
+
+@OptIn(androidx.compose.ui.ExperimentalComposeUiApi::class)
 @Composable
 private fun ScreenshotAction(onClick: () -> Unit, enabled: Boolean) {
     OutlinedButton(
         onClick = onClick,
         enabled = enabled,
-        modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).semantics {
-            contentDescription = "Снимок экрана"
-        },
+        modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)
+            .testTag(ASSISTANT_SCREEN_CAPTURE_ACTION)
+            .semantics { testTagsAsResourceId = true },
     ) {
         Icon(Icons.Default.Image, contentDescription = null)
         Spacer(Modifier.width(8.dp))
-        Text("Снимок экрана", modifier = Modifier.clearAndSetSemantics {})
+        Text("Снимок экрана")
     }
 }
 
