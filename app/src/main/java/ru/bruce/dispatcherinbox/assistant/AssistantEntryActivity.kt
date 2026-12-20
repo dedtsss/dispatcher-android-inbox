@@ -54,8 +54,9 @@ class AssistantEntryActivity : ComponentActivity() {
         val id = consentToken ?: return@registerForActivityResult
         consentToken = null
         if (screenToken != id) return@registerForActivityResult
+        projectionEvent("consent_activity_result=${if (result.resultCode == RESULT_OK && result.data != null) "granted" else "declined"}")
         if (result.resultCode != RESULT_OK || result.data == null) {
-            FrameRequest.finish(id, null, "Разрешение не получено. Черновик сохранён, можно прикрепить файл.")
+            FrameRequest.finish(id, null, FrameEnd.DECLINED)
         } else { grant = result.data; scheduleFrame() }
     }
 
@@ -72,20 +73,24 @@ class AssistantEntryActivity : ComponentActivity() {
             val manager = getSystemService(android.media.projection.MediaProjectionManager::class.java)
             consentToken = id
             consent.launch(manager.createScreenCaptureIntent())
-            handler.postDelayed({ if (screenToken == id) FrameRequest.finish(id, null, "Время запроса истекло. Нажмите «Снимок экрана» для повтора.") }, 60_000)
-        } catch (_: Exception) { consentToken = null; FrameRequest.finish(id, null, "Этот Android не открыл разрешение на снимок. Можно прикрепить файл.") }
+            projectionEvent("consent_dialog_requested")
+            handler.postDelayed({ if (screenToken == id) FrameRequest.finish(id, null, FrameEnd.CONSENT_TIMEOUT) }, 60_000)
+        } catch (_: Exception) { consentToken = null; FrameRequest.finish(id, null, FrameEnd.DIALOG_ERROR) }
     }
 
     private fun scheduleFrame() {
         val id = screenToken ?: return
-        if (grant == null || !resumed || !hasWindowFocus() || startedFrame) return
+        if (grant == null || startedFrame) return
+        projectionEvent("consent_ready resumed=$resumed focused=${hasWindowFocus()}")
+        if (!resumed || !hasWindowFocus()) return
         // Диалог согласия и наша нижняя панель должны исчезнуть до запроса единственного кадра.
         handler.postDelayed({
             val data = grant
             if (data != null && !startedFrame && screenToken == id && FrameRequest.live(id)) {
                 grant = null; startedFrame = true
+                projectionEvent("service_requested")
                 try { startForegroundService(Intent(this, SingleFrameService::class.java).putExtra("request", id).putExtra("grant", data)) }
-                catch (_: Exception) { FrameRequest.finish(id, null, "Система не разрешила снимок. Можно прикрепить файл.") }
+                catch (e: Exception) { projectionEvent("failure=start_service type=${e.javaClass.simpleName}"); FrameRequest.finish(id, null, FrameEnd.START_ERROR) }
             }
         }, 320)
     }
@@ -93,15 +98,16 @@ class AssistantEntryActivity : ComponentActivity() {
     override fun onResume() { super.onResume(); resumed = true; scheduleFrame() }
     override fun onWindowFocusChanged(hasFocus: Boolean) {
         super.onWindowFocusChanged(hasFocus)
-        if (hasFocus) scheduleFrame() else if (startedFrame) abortFrame()
+        if (hasFocus) scheduleFrame() else if (startedFrame) abortFrame("focus")
     }
-    private fun abortFrame() {
+    private fun abortFrame(cause: String) {
         val id = screenToken ?: return
+        projectionEvent("context_lost=$cause")
         if (startedFrame) stopService(Intent(this, SingleFrameService::class.java))
-        FrameRequest.finish(id, null, "Съёмка остановлена. Черновик не отправлен.")
+        FrameRequest.finish(id, null, FrameEnd.CONTEXT_LOST)
     }
-    override fun onPause() { resumed = false; if (startedFrame || grant != null) abortFrame(); super.onPause() }
-    override fun onDestroy() { abortFrame(); handler.removeCallbacksAndMessages(null); super.onDestroy() }
+    override fun onPause() { resumed = false; if (startedFrame || grant != null) abortFrame("pause"); super.onPause() }
+    override fun onDestroy() { abortFrame("destroy"); handler.removeCallbacksAndMessages(null); super.onDestroy() }
 
     private fun openSurface() {
         val container = (application as DispatcherApplication).container

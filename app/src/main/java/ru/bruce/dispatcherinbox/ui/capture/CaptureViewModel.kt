@@ -209,7 +209,12 @@ internal class CaptureSession(
                 writingScreen = token
                 check(persistDraft())
                 val draft = repository.stageScreenshot(token, image)
-                if (screenToken != token) { repository.discardDraft(draft); return@launch }
+                android.util.Log.i("CatchingProjection", "stage_write_complete")
+                if (screenToken != token) {
+                    android.util.Log.i("CatchingProjection", "stage_dropped_context_changed")
+                    repository.discardDraft(draft)
+                    return@launch
+                }
                 writingScreen = null
                 val prev = localState.value.attachments
                 captureId = java.util.UUID.randomUUID().toString()
@@ -220,10 +225,12 @@ internal class CaptureSession(
                     error("Не удалось закрепить снимок в черновике")
                 }
                 lastSavedId = null
+                android.util.Log.i("CatchingProjection", "stage_durable_draft")
                 localState.value = localState.value.copy(isError = false, localCommitted = false, statusMessage = "Снимок добавлен в черновик")
             } catch (e: Exception) {
                 if (screenToken == token) {
                     if (stopping) attachmentImportFailed = true
+                    android.util.Log.i("CatchingProjection", "stage_failure type=${e.javaClass.simpleName}")
                     localState.value = localState.value.copy(statusMessage = "Снимок не добавлен. Можно выбрать файл.", isError = true)
                 }
             } finally {
