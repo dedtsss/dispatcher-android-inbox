@@ -44,6 +44,11 @@ data class InboxItemEntity(
     val retryCount: Int,
     val lastError: String?,
     val remoteId: String?,
+    val durationMillis: Long? = null,
+    val lastAttemptAt: Long? = null,
+    val syncedAt: Long? = null,
+    val originalsDeletedAt: Long? = null,
+    val archivedAt: Long? = null,
 )
 
 @Entity(
@@ -81,4 +86,10 @@ data class AttachmentDraft(
     val originalName: String?,
     val sizeBytes: Long,
     val checksum: String?,
+)
+
+data class DeliveryEntry(
+    @Embedded val item: InboxItemEntity,
+    @Relation(parentColumn = "id", entityColumn = "itemId") val attachments: List<InboxAttachmentEntity>,
+    val confirmed: Boolean,
 )

@@ -17,13 +17,15 @@ class SettingsViewModel(private val repository: SettingsRepository) : ViewModel(
         AppSettings(),
     )
 
-    fun setApiBaseUrl(value: String) = viewModelScope.launch { repository.setApiBaseUrl(value) }
-    fun setBearerToken(value: String) = viewModelScope.launch { repository.setBearerToken(value) }
+    fun setAssistantOpenMode(value: String) = viewModelScope.launch { repository.setAssistantOpenMode(value) }
+    fun setAutoStartAssistantRecording(value: Boolean) = viewModelScope.launch { repository.setAutoStartAssistantRecording(value) }
     fun setAutoSync(value: Boolean) = viewModelScope.launch { repository.setAutoSync(value) }
+    fun setLocalCopyPolicy(value: String) = viewModelScope.launch { repository.setLocalCopyPolicy(value) }
     fun setWifiOnly(value: Boolean) = viewModelScope.launch { repository.setWifiOnly(value) }
-    fun setDeleteAfterSync(value: Boolean) = viewModelScope.launch { repository.setDeleteAfterSync(value) }
     fun setDefaultOpenMode(value: String) = viewModelScope.launch { repository.setDefaultOpenMode(value) }
     fun setCloseAfterSave(value: Boolean) = viewModelScope.launch { repository.setCloseAfterSave(value) }
+    fun setTranscriptionProvider(value: String) = viewModelScope.launch { repository.setTranscriptionProvider(value) }
+    fun setTranscriptionApiKey(provider: String, value: String) = viewModelScope.launch { repository.setTranscriptionApiKey(provider, value) }
 
     class Factory(private val repository: SettingsRepository) : ViewModelProvider.Factory {
         @Suppress("UNCHECKED_CAST")

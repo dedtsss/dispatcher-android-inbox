@@ -7,18 +7,21 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.Job
-import kotlinx.coroutines.channels.Channel
-import kotlinx.coroutines.delay
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.flow.filterNotNull
+import kotlinx.coroutines.flow.filter
+import kotlinx.coroutines.flow.flowOn
+import ru.bruce.dispatcherinbox.capture.CaptureOutbox
+import ru.bruce.dispatcherinbox.capture.CaptureSaveWorker
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
-import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import ru.bruce.dispatcherinbox.data.AppSettings
 import ru.bruce.dispatcherinbox.data.AttachmentDraft
 import ru.bruce.dispatcherinbox.data.InboxRepository
 import ru.bruce.dispatcherinbox.data.InboxSource
@@ -32,38 +35,116 @@ data class CaptureUiState(
     val text: String = "",
     val attachments: List<AttachmentDraft> = emptyList(),
     val isRecording: Boolean = false,
+    val recordingSeconds: Long = 0,
+    val driveConnected: Boolean = false,
+    val assistantOpenMode: String? = null,
+    val autoStartAssistantRecording: Boolean = false,
+    val measuredAtMs: Long = 0,
     val recordingAmplitude: Float = 0f,
+    val recordingLevels: List<Float> = RecordingLevelMeter.emptyHistory(),
     val isBusy: Boolean = false,
     val statusMessage: String? = null,
     val isError: Boolean = false,
+    val localCommitted: Boolean = false,
+    val handedOff: Boolean = false,
+    val failedSaves: List<String> = emptyList(),
+    val savedOriginalBytes: Long = 0,
     val defaultOpenMode: String? = null,
     val recentItems: List<InboxItemWithAttachments> = emptyList(),
 )
 
-class CaptureViewModel(
-    application: Application,
+internal class CaptureSession(
+    private val application: Application,
     private val repository: InboxRepository,
-    settingsRepository: SettingsRepository,
+    private val settingsRepository: SettingsRepository,
     private val source: String,
-) : AndroidViewModel(application) {
+    amplitudeSource: (() -> Int)? = null,
+) {
+    val canRecordAgainAfterCommit: Boolean get() = source == InboxSource.MANUAL
+    private val sessionScope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + Dispatchers.Main.immediate)
     private val recorder = VoiceRecorder(application)
+    val lastRecorderDurationMs get() = recorder.lastRecordingDurationMs
+    // Подмена доступна только конструктору теста; штатная Factory всегда читает MediaRecorder.
+    private val readAmplitude = amplitudeSource ?: recorder::currentAmplitude
+    private val levelMeter = RecordingLevelMeter()
     private val audioFeedback = AudioFeedbackManager()
     private val localState = MutableStateFlow(CaptureUiState())
-    private val closeEvents = Channel<Unit>(Channel.BUFFERED)
-    private var closeAfterSave = false
+    private val committedId = MutableStateFlow<String?>(null)
+    private var amplitudeJob: kotlinx.coroutines.Job? = null
+    private var captureId = java.util.UUID.randomUUID().toString()
+    private var fileSelection: kotlinx.coroutines.CompletableDeferred<Unit>? = null
+    private var attachmentImportFailed = false
+    private var stopping = false
+    private var attachmentImportJob: kotlinx.coroutines.Job? = null
+    private var rawVoicePath: String? = null
+    private val journal = CaptureOutbox.draft(application, source)
     private var lastSavedId: String? = null
-    private var amplitudeJob: Job? = null
+    val isCommitted get() = committedId.value != null && source == InboxSource.ASSISTANT
 
-    val close = closeEvents.receiveAsFlow()
+    private var writingScreen: String? = null
+
+    init { restoreDraft() }
+
+    private fun persistDraft(handoffRequested: Boolean = false): Boolean = runCatching {
+        val json = org.json.JSONObject().put("captureId", captureId).put("text", localState.value.text)
+            .put("rawVoicePath", rawVoicePath).put("handoffRequested", handoffRequested)
+        writingScreen?.let { json.put("writingScreen", it) }
+        json.put("attachments", org.json.JSONArray().apply { localState.value.attachments.forEach { d ->
+            put(org.json.JSONObject().put("id", d.id).put("path", d.localPath).put("name", d.originalName)
+                .put("mime", d.mimeType).put("size", d.sizeBytes).put("checksum", d.checksum))
+        } })
+        val stream = journal.startWrite()
+        try { stream.write(json.toString().toByteArray(Charsets.UTF_8)); stream.fd.sync(); journal.finishWrite(stream) }
+        catch (error: Exception) { journal.failWrite(stream); throw error }
+        check(CaptureOutbox.read(journal).toString() == json.toString()) { "Запись журнала не подтверждена" }
+    }.onFailure {
+        localState.value = localState.value.copy(isError = true, statusMessage = "Не удалось записать журнал черновика: ${it.message}")
+    }.isSuccess
+    private fun restoreDraft() {
+        if (!journal.baseFile.exists()) return
+        runCatching {
+            val json = journal.openRead().use { org.json.JSONObject(it.readBytes().toString(Charsets.UTF_8)) }
+            captureId = json.optString("captureId").ifBlank { captureId }
+            val a = json.getJSONArray("attachments")
+            val drafts = (0 until a.length()).map { i -> a.getJSONObject(i).let { d ->
+                AttachmentDraft(d.getString("id"), d.getString("path"), d.optString("mime").takeIf { it.isNotBlank() },
+                    d.optString("name").takeIf { it.isNotBlank() }, d.getLong("size"), d.optString("checksum").takeIf { it.isNotBlank() })
+            } }.toMutableList()
+            json.optString("writingScreen").takeIf { it.isNotBlank() && drafts.none { d -> d.id == it } }?.let {
+                // Смерть процесса между записью PNG и фиксацией вложения: никогда не отправляем осиротевший файл.
+                repository.discardUnattachedScreen(it)
+            }
+            val path = json.optString("rawVoicePath").takeIf { it.isNotBlank() && it != "null" }
+            if (path != null && drafts.none { it.localPath == path }) {
+                val file = java.io.File(path)
+                if (file.exists()) drafts += AttachmentDraft(localPath = path, mimeType = "audio/mp4", originalName = file.name, sizeBytes = file.length(), checksum = null)
+            }
+            val failedHandoff = java.io.File(application.filesDir, "capture-save-failed-$captureId").exists()
+            val pendingHandoff = json.optBoolean("handoffRequested", false) && !failedHandoff
+            localState.value = localState.value.copy(text = json.optString("text"), attachments = drafts,
+                handedOff = false,
+                statusMessage = when {
+                    failedHandoff -> "Не удалось сохранить запись. Черновик доступен — нажмите «Сохранить» для повтора"
+                    pendingHandoff -> "Восстановлен черновик. Передача в очередь не подтверждена"
+                    else -> "Восстановлен локальный черновик. Проверьте состав и аудио перед сохранением"
+                }, isError = failedHandoff || path != null)
+        }.onFailure { localState.value = localState.value.copy(statusMessage = "Не удалось прочитать черновик. Исходные файлы сохранены", isError = true) }
+    }
+
+    // StateFlow повторит commit новой Activity после конфигурационной смены/возврата в STARTED.
+    val close = combine(committedId, localState) { committed, local ->
+        (committed != null || local.handedOff) && source == InboxSource.ASSISTANT
+    }.filter { it }.map { Unit }
 
     val state: StateFlow<CaptureUiState> = combine(
         localState,
         settingsRepository.settings,
         repository.items,
-    ) { local, settings, items ->
-        closeAfterSave = settings.closeAfterSave
+        CaptureOutbox.changes.map { CaptureOutbox.failed(application, source) }.flowOn(Dispatchers.IO),
+    ) { local, settings, items, failed ->
         val saved = lastSavedId?.let { id -> items.firstOrNull { it.item.id == id } }
-        val syncMessage = when (saved?.item?.status) {
+        val waitingForDrive = settings.driveAccount.isBlank() && saved != null && saved.item.status != InboxStatus.SYNCED
+        val syncMessage = if (waitingForDrive) "На телефоне · Ждёт Drive" else when (saved?.item?.status) {
             InboxStatus.SYNCING -> "Отправляется"
             InboxStatus.SYNCED -> "Отправлено"
             InboxStatus.ERROR -> saved.item.lastError ?: "Ошибка отправки"
@@ -71,31 +152,106 @@ class CaptureViewModel(
             else -> local.statusMessage
         }
         local.copy(
-            statusMessage = syncMessage,
-            isError = saved?.item?.status == InboxStatus.ERROR || local.isError,
+            failedSaves = failed,
+            statusMessage = when {
+                local.handedOff -> "Принято · сохраним и отправим"
+                local.localCommitted -> "Сохранено на телефоне"
+                else -> syncMessage
+            },
+            isError = !(local.localCommitted || (local.handedOff && saved != null)) && ((!waitingForDrive && saved?.item?.status == InboxStatus.ERROR) || local.isError),
+            localCommitted = local.localCommitted || saved != null,
+            savedOriginalBytes = if (saved != null)
+                saved.attachments.sumOf { it.sizeBytes } + (saved.item.text?.toByteArray(Charsets.UTF_8)?.size ?: 0)
+                else local.savedOriginalBytes,
+            driveConnected = settings.driveAccount.isNotBlank(),
+            assistantOpenMode = settings.assistantOpenMode,
+            autoStartAssistantRecording = settings.autoStartAssistantRecording,
             defaultOpenMode = settings.defaultOpenMode,
             recentItems = items.take(4),
         )
     }.stateIn(
-        viewModelScope,
+        sessionScope,
         SharingStarted.WhileSubscribed(5_000),
         CaptureUiState(),
     )
 
     fun setText(value: String) {
-        if (value != localState.value.text) lastSavedId = null
-        localState.value = localState.value.copy(text = value, statusMessage = null, isError = false)
+        if (stopping || isCommitted) return
+        if (value != localState.value.text) { lastSavedId = null; captureId = java.util.UUID.randomUUID().toString() }
+        localState.value = localState.value.copy(text = value, statusMessage = null, isError = false, localCommitted = false)
+        persistDraft()
     }
 
     fun addAttachment(uri: Uri) {
         addAttachments(listOf(uri))
     }
 
+    private var screenToken: String? = null
+    fun beginScreenshot(): String? {
+        if (stopping || isCommitted || localState.value.isBusy || fileSelection?.isCompleted == false) return null
+        fileSelection = kotlinx.coroutines.CompletableDeferred()
+        localState.value = localState.value.copy(isBusy = true, statusMessage = "Запрашиваем один снимок экрана", isError = false)
+        return java.util.UUID.randomUUID().toString().also { screenToken = it }
+    }
+
+    fun wantsScreenshot(token: String) = screenToken == token
+    fun finishScreenshot(token: String, image: android.graphics.Bitmap?, reason: String?) {
+        if (token != screenToken) { image?.recycle(); return }
+        if (image == null) {
+            screenToken = null
+            if (stopping) attachmentImportFailed = true
+            localState.value = localState.value.copy(isBusy = stopping, isError = true, statusMessage = reason ?: "Снимок недоступен. Можно добавить файл вручную.")
+            fileSelection?.complete(Unit)
+            return
+        }
+        attachmentImportJob = sessionScope.launch {
+            try {
+                writingScreen = token
+                check(persistDraft())
+                val draft = repository.stageScreenshot(token, image)
+                android.util.Log.i("CatchingProjection", "stage_write_complete")
+                if (screenToken != token) {
+                    android.util.Log.i("CatchingProjection", "stage_dropped_context_changed")
+                    repository.discardDraft(draft)
+                    return@launch
+                }
+                writingScreen = null
+                val prev = localState.value.attachments
+                captureId = java.util.UUID.randomUUID().toString()
+                localState.value = localState.value.copy(attachments = prev + draft)
+                if (!persistDraft()) {
+                    localState.value = localState.value.copy(attachments = prev)
+                    repository.discardDraft(draft)
+                    error("Не удалось закрепить снимок в черновике")
+                }
+                lastSavedId = null
+                android.util.Log.i("CatchingProjection", "stage_durable_draft")
+                localState.value = localState.value.copy(isError = false, localCommitted = false, statusMessage = "Снимок добавлен в черновик")
+            } catch (e: Exception) {
+                if (screenToken == token) {
+                    if (stopping) attachmentImportFailed = true
+                    android.util.Log.i("CatchingProjection", "stage_failure type=${e.javaClass.simpleName}")
+                    localState.value = localState.value.copy(statusMessage = "Снимок не добавлен. Можно выбрать файл.", isError = true)
+                }
+            } finally {
+                if (writingScreen == token) writingScreen = null
+                image.recycle()
+                if (screenToken == token) {
+                    screenToken = null; localState.value = localState.value.copy(isBusy = stopping); fileSelection?.complete(Unit)
+                }
+            }
+        }
+    }
+
+    fun beginFileSelection() { if (!stopping && !isCommitted) fileSelection = kotlinx.coroutines.CompletableDeferred() }
+
     fun addAttachments(uris: List<Uri>) {
+        if (isCommitted || (stopping && fileSelection?.isCompleted != false)) return
         val selectedUris = uris.distinct()
-        if (selectedUris.isEmpty()) return
+        if (selectedUris.isEmpty()) { fileSelection?.complete(Unit); return }
         lastSavedId = null
-        viewModelScope.launch {
+        localState.value = localState.value.copy(isBusy = true, localCommitted = false)
+        attachmentImportJob = sessionScope.launch {
             localState.value = localState.value.copy(
                 isBusy = true,
                 statusMessage = if (selectedUris.size == 1) "Копируем файл…"
@@ -111,7 +267,7 @@ class CaptureViewModel(
             }
             localState.value = localState.value.copy(
                 attachments = localState.value.attachments + added,
-                isBusy = false,
+                isBusy = stopping,
                 statusMessage = when {
                     failedCount == 0 && added.size == 1 -> "Файл добавлен"
                     failedCount == 0 -> "Добавлено файлов: ${added.size}"
@@ -120,56 +276,183 @@ class CaptureViewModel(
                 },
                 isError = failedCount > 0,
             )
+            if (added.isNotEmpty()) captureId = java.util.UUID.randomUUID().toString()
+            attachmentImportFailed = failedCount > 0
+            persistDraft()
+
         }
+        fileSelection?.complete(Unit)
     }
 
     fun removeAttachment(draft: AttachmentDraft) {
-        viewModelScope.launch {
-            repository.discardDraft(draft)
-            localState.value = localState.value.copy(
-                attachments = localState.value.attachments - draft,
-                statusMessage = null,
-            )
+        if (stopping || isCommitted || localState.value.isBusy) return
+        captureId = java.util.UUID.randomUUID().toString()
+        localState.value = localState.value.copy(isBusy = true)
+        attachmentImportJob = sessionScope.launch {
+            val previous = localState.value.attachments
+            localState.value = localState.value.copy(attachments = previous - draft, statusMessage = null)
+            if (persistDraft()) {
+                runCatching { repository.discardDraft(draft) }
+                localState.value = localState.value.copy(isBusy = stopping)
+            } else {
+                localState.value = localState.value.copy(attachments = previous, isBusy = stopping)
+            }
         }
     }
 
     fun startRecording() {
-        if (localState.value.isRecording || localState.value.isBusy) return
+        if (stopping || localState.value.isRecording || localState.value.isBusy || isCommitted) return
         lastSavedId = null
+        captureId = java.util.UUID.randomUUID().toString()
         runCatching {
-            recorder.start(repository.newVoiceFile())
+            ru.bruce.dispatcherinbox.capture.RecordingService.begin(application, this, source, ::stopRecordingAndSave, ::cancelRecording)
+            val voiceFile = repository.newVoiceFile()
+            rawVoicePath = voiceFile.absolutePath
+            check(persistDraft()) { "Не удалось защитить черновик. Освободите место и повторите" }
+            recorder.start(voiceFile)
             audioFeedback.playStartSound()
+            levelMeter.reset()
             localState.value = localState.value.copy(
+                localCommitted = false,
+                handedOff = false,
                 isRecording = true,
                 recordingAmplitude = 0f,
-                statusMessage = "Идет запись…",
+                recordingLevels = RecordingLevelMeter.emptyHistory(),
+                recordingSeconds = 0,
+                statusMessage = "Идёт запись",
                 isError = false,
             )
-            startAmplitudeUpdates()
+
+            val started = android.os.SystemClock.elapsedRealtime()
+            amplitudeJob?.cancel()
+            amplitudeJob = sessionScope.launch {
+                while (localState.value.isRecording) {
+                    val measured = levelMeter.sample(readAmplitude())
+                    localState.value = localState.value.copy(
+                        recordingAmplitude = measured.level,
+                        measuredAtMs = android.os.SystemClock.uptimeMillis(),
+                        recordingLevels = measured.history,
+                        recordingSeconds = (android.os.SystemClock.elapsedRealtime() - started) / 1000,
+                    )
+                    kotlinx.coroutines.delay(RecordingLevelMeter.SAMPLE_INTERVAL_MS)
+                }
+            }
         }.onFailure {
+            ru.bruce.dispatcherinbox.capture.RecordingService.end(application, this)
             audioFeedback.playErrorSound()
-            showError("Не удалось начать запись")
+            showError(it.message ?: "Не удалось начать запись")
         }
     }
 
     fun stopRecordingAndSave() {
         if (!localState.value.isRecording) return
-        stopAmplitudeUpdates()
+        stopping = true
+        amplitudeJob?.cancel()
+        levelMeter.reset()
         localState.value = localState.value.copy(
             isRecording = false,
             recordingAmplitude = 0f,
+            recordingLevels = RecordingLevelMeter.emptyHistory(),
             isBusy = true,
+            statusMessage = "Сохраняем на телефоне…",
+            isError = false,
         )
-        viewModelScope.launch {
+        sessionScope.launch {
             try {
                 val file = withContext(Dispatchers.IO) { recorder.stop() }
+                repository.makeVoiceDurable(file)
+                ru.bruce.dispatcherinbox.capture.RecordingService.saving(application, this@CaptureSession, fileSelection?.isCompleted == false)
                 audioFeedback.playStopSound()
-                val voice = repository.voiceDraft(file)
-                saveInternal(localState.value.attachments + voice)
+                val voice = AttachmentDraft(
+                    localPath = file.absolutePath,
+                    mimeType = "audio/mp4",
+                    originalName = file.name,
+                    sizeBytes = file.length(),
+                    checksum = null,
+                )
+                rawVoicePath = null
+                localState.value = localState.value.copy(attachments = localState.value.attachments + voice)
+                check(persistDraft()) { "Не удалось сохранить аудио в черновике. Черновик оставлен открытым" }
+                if (fileSelection?.isCompleted == false) localState.value = localState.value.copy(statusMessage = "Микрофон остановлен. Завершите выбор файла для заметки")
+                fileSelection?.await()
+                attachmentImportJob?.join()
+                check(!attachmentImportFailed) { "Аудио сохранено в черновике. Не все выбранные файлы добавлены: повторите выбор файла или сохраните доступный состав" }
+                check(persistDraft(handoffRequested = true)) { "Не удалось закрепить передачу записи. Черновик оставлен открытым" }
+                val id = captureId
+                withContext(Dispatchers.IO) {
+                    CaptureOutbox.seal(application, source, id)
+                    CaptureSaveWorker.enqueue(application, source, id)
+                }
+                lastSavedId = id
+                if (source == InboxSource.ASSISTANT) committedId.value = id
+                releaseEditor()
+                localState.value = CaptureUiState(handedOff = source == InboxSource.ASSISTANT,
+                    statusMessage = "Принято · сохраним и отправим")
             } catch (error: Exception) {
-                audioFeedback.playErrorSound()
+                // Если снимок уже изъят из редактора, повтор использует тот же номер и те же оригиналы.
+                if (CaptureOutbox.pending(application, source, captureId).baseFile.isFile) {
+                    val id = captureId
+                    CaptureOutbox.noteFailure(id)
+                    releaseEditor()
+                    localState.value = CaptureUiState()
+                    withContext(Dispatchers.IO) { CaptureOutbox.fail(application, id, error) }
+                } else persistDraft(handoffRequested = false)
+                rawVoicePath?.let { path ->
+                    val file = java.io.File(path)
+                    if (file.exists() && localState.value.attachments.none { it.localPath == path }) {
+                        localState.value = localState.value.copy(attachments = localState.value.attachments + AttachmentDraft(
+                            localPath = path, mimeType = "audio/mp4", originalName = "Незавершённая-${file.name}", sizeBytes = file.length(), checksum = null))
+                        persistDraft()
+                    }
+                }
                 showError(error.message ?: "Не удалось сохранить запись")
+                audioFeedback.playErrorSound()
+            } finally {
+                stopping = false
+                ru.bruce.dispatcherinbox.capture.RecordingService.end(application, this@CaptureSession)
             }
+        }
+    }
+
+    fun cancelRecording() {
+        if (!localState.value.isRecording) return
+        screenToken?.let { screenToken = null; fileSelection?.complete(Unit) }
+        amplitudeJob?.cancel()
+        levelMeter.reset()
+        stopping = true
+        localState.value = localState.value.copy(isRecording = false, isBusy = true, statusMessage = "Отменяем текущую запись…", isError = false)
+        sessionScope.launch {
+            try {
+                withContext(Dispatchers.IO) { recorder.cancel() }
+                rawVoicePath = null
+                captureId = java.util.UUID.randomUUID().toString()
+                if (localState.value.text.isEmpty() && localState.value.attachments.isEmpty()) {
+                    journal.delete()
+                    check(!journal.baseFile.exists()) { "Не удалось очистить журнал отменённой диктовки" }
+                } else check(persistDraft()) { "Текстовый черновик не удалось обновить. Повторите отмену" }
+                ru.bruce.dispatcherinbox.capture.RecordingService.end(application, this@CaptureSession)
+                localState.value = localState.value.copy(isBusy = false, statusMessage = "Запись отменена. Текст и вложения сохранены", isError = false)
+            } catch (error: Exception) {
+                ru.bruce.dispatcherinbox.capture.RecordingService.end(application, this@CaptureSession)
+                showError(error.message ?: "Не удалось отменить запись; черновик оставлен доступным")
+            } finally { stopping = false }
+        }
+    }
+
+    private fun releaseEditor() {
+        captureId = java.util.UUID.randomUUID().toString()
+        rawVoicePath = null
+        fileSelection = null
+        attachmentImportJob = null
+        attachmentImportFailed = false
+    }
+
+    fun retryFailedSave(id: String) {
+        if (id !in CaptureOutbox.failed(application, source)) return
+        CaptureOutbox.clearFailure(application, id)
+        sessionScope.launch {
+            try { CaptureSaveWorker.enqueue(application, source, id, retry = true) }
+            catch (e: Exception) { CaptureOutbox.fail(application, id, e) }
         }
     }
 
@@ -179,8 +462,11 @@ class CaptureViewModel(
     }
 
     fun save() {
-        if (localState.value.isBusy || localState.value.isRecording) return
-        viewModelScope.launch { saveInternal(localState.value.attachments) }
+        if (localState.value.isBusy || localState.value.isRecording || committedId.value != null && source == InboxSource.ASSISTANT) return
+        val drafts = localState.value.attachments
+        // Синхронно закрываем окно повторного нажатия до запуска coroutine.
+        localState.value = localState.value.copy(isBusy = true)
+        sessionScope.launch { saveInternal(drafts) }
     }
 
     private suspend fun saveInternal(drafts: List<AttachmentDraft>) {
@@ -189,55 +475,82 @@ class CaptureViewModel(
             showError("Введите текст или добавьте файл")
             return
         }
-        localState.value = localState.value.copy(isBusy = true, statusMessage = "Сохраняем…")
-        runCatching { repository.save(text, drafts, source) }
-            .onSuccess { item ->
-                lastSavedId = item.id
-                localState.value = CaptureUiState(
-                    statusMessage = "В очереди",
-                    defaultOpenMode = localState.value.defaultOpenMode,
-                )
-                if (closeAfterSave) closeEvents.trySend(Unit)
+        localState.value = localState.value.copy(attachments = drafts, isBusy = true, statusMessage = "Сохраняем…")
+        try {
+            // Завершение Activity после commit не должно отменить очистку/постановку WorkManager.
+            withContext(NonCancellable) {
+                repository.save(text, drafts, source, onLocalCommit = { item ->
+                    lastSavedId = item.id
+                    localState.value = CaptureUiState(
+                        statusMessage = "Сохранено на телефоне",
+                        localCommitted = true,
+                        savedOriginalBytes = drafts.sumOf { it.sizeBytes } + (item.text?.toByteArray(Charsets.UTF_8)?.size ?: 0),
+                        defaultOpenMode = localState.value.defaultOpenMode,
+                    )
+                    attachmentImportFailed = false
+                    attachmentImportJob = null
+                    fileSelection = null
+                    journal.delete()
+                    java.io.File(application.filesDir, "capture-save-failed-$captureId").delete()
+                    rawVoicePath = null
+                    committedId.value = item.id
+                    ru.bruce.dispatcherinbox.capture.RecordingService.end(application, this@CaptureSession)
+                    captureId = java.util.UUID.randomUUID().toString()
+                }, captureId = captureId)
             }
-            .onFailure { showError(it.message ?: "Не удалось сохранить запись") }
+        } catch (error: Exception) {
+            ru.bruce.dispatcherinbox.capture.RecordingService.end(application, this@CaptureSession)
+            showError(error.message ?: "Не удалось сохранить запись")
+        }
     }
 
     private fun showError(message: String) {
-        stopAmplitudeUpdates()
+        amplitudeJob?.cancel()
+        levelMeter.reset()
         localState.value = localState.value.copy(
             isBusy = false,
             isRecording = false,
             recordingAmplitude = 0f,
+            recordingLevels = RecordingLevelMeter.emptyHistory(),
             statusMessage = message,
             isError = true,
         )
     }
 
-    private fun startAmplitudeUpdates() {
-        amplitudeJob?.cancel()
-        amplitudeJob = viewModelScope.launch {
-            var smoothed = 0f
-            while (localState.value.isRecording) {
-                val raw = recorder.currentAmplitude().coerceIn(0, 32_767) / 32_767f
-                val visibleLevel = kotlin.math.sqrt(raw)
-                smoothed = smoothed * 0.55f + visibleLevel * 0.45f
-                localState.value = localState.value.copy(recordingAmplitude = smoothed)
-                delay(80)
-            }
+}
+
+class CaptureViewModel(
+    application: Application,
+    repository: InboxRepository,
+    settingsRepository: SettingsRepository,
+    source: String,
+    amplitudeSource: (() -> Int)? = null,
+) : AndroidViewModel(application) {
+    // Сервис удерживает сессию записи независимо от уничтожения Activity/ViewModel.
+    private val session = if (amplitudeSource != null) CaptureSession(application, repository, settingsRepository, source, amplitudeSource)
+        else synchronized(sessions) {
+            sessions[source]?.takeUnless { it.isCommitted } ?: CaptureSession(application, repository, settingsRepository, source).also { sessions[source] = it }
         }
-    }
-
-    private fun stopAmplitudeUpdates() {
-        amplitudeJob?.cancel()
-        amplitudeJob = null
-    }
-
-    override fun onCleared() {
-        stopAmplitudeUpdates()
-        if (localState.value.isRecording) recorder.cancel()
-        super.onCleared()
-    }
-
+    internal val isFinishedAssistantCapture get() = session.isCommitted
+    val state get() = session.state
+    val canRecordAgainAfterCommit get() = session.canRecordAgainAfterCommit
+    internal val lastRecorderDurationMs get() = session.lastRecorderDurationMs
+    val close get() = session.close
+    fun setText(value: String) = session.setText(value)
+    fun beginScreenshot() = session.beginScreenshot()
+    fun wantsScreenshot(token: String) = session.wantsScreenshot(token)
+    fun finishScreenshot(token: String, image: android.graphics.Bitmap?, reason: String?) = session.finishScreenshot(token, image, reason)
+    fun beginFileSelection() = session.beginFileSelection()
+    fun addAttachment(uri: Uri) = session.addAttachment(uri)
+    fun addAttachments(uris: List<Uri>) = session.addAttachments(uris)
+    fun removeAttachment(draft: AttachmentDraft) = session.removeAttachment(draft)
+    fun startRecording() = session.startRecording()
+    fun stopRecordingAndSave() = session.stopRecordingAndSave()
+    fun cancelRecording() = session.cancelRecording()
+    fun retryFailedSave(id: String) = session.retryFailedSave(id)
+    fun onAudioPermissionDenied() = session.onAudioPermissionDenied()
+    fun save() = session.save()
+    companion object { private val sessions = mutableMapOf<String, CaptureSession>() }
     class Factory(
         private val application: Application,
         private val repository: InboxRepository,
