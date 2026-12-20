@@ -71,6 +71,7 @@ import androidx.compose.animation.core.tween
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
@@ -83,6 +84,7 @@ import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -166,6 +168,14 @@ fun CaptureScreen(
     }
 
     val editing = textExpanded || state.text.isNotEmpty() || state.attachments.isNotEmpty()
+    val scroll = rememberScrollState()
+    // Показываем последний снимок вверху, не оставляем его за голосовой панелью
+    // и полем текста. Другие вложения остаются в стандартном списке.
+    val leadingScreenshot = if (compact) state.attachments.lastOrNull { it.isCapturedScreenshot } else null
+    val otherAttachments = state.attachments.filterNot { it.id == leadingScreenshot?.id }
+    LaunchedEffect(leadingScreenshot?.id) {
+        if (leadingScreenshot != null) scroll.scrollTo(0)
+    }
     BoxWithConstraints(modifier.then(if (compact) Modifier.wrapContentHeight() else Modifier.fillMaxSize()).imePadding()) {
     val availableHeight = maxHeight
     val fullDiameter = ((maxWidth - 40.dp) * 0.60f).coerceIn(176.dp, 224.dp)
@@ -173,7 +183,7 @@ fun CaptureScreen(
     Column(
         modifier = Modifier
             .then(if (compact) Modifier.wrapContentHeight() else Modifier.fillMaxSize())
-            .verticalScroll(rememberScrollState())
+            .verticalScroll(scroll)
             .then(if (compact) Modifier else Modifier.heightIn(min = availableHeight))
             .padding(horizontal = if (compact) 18.dp else 20.dp, vertical = 14.dp),
     ) {
@@ -188,6 +198,12 @@ fun CaptureScreen(
                 Image(transparentLogo, contentDescription = "Catching",
                     contentScale = androidx.compose.ui.layout.ContentScale.Fit,
                     modifier = Modifier.width(160.dp).height(48.dp))
+            }
+        }
+        leadingScreenshot?.let { screenshot ->
+            key(screenshot.id) {
+                AttachmentCard(screenshot, onRemove = { viewModel.removeAttachment(screenshot) },
+                    modifier = Modifier.fillMaxWidth().padding(bottom = 6.dp))
             }
         }
         if (!compact && !editing) Spacer(Modifier.weight(1f))
@@ -287,7 +303,7 @@ fun CaptureScreen(
 
         }
 
-        if (state.attachments.isNotEmpty()) {
+        if (otherAttachments.isNotEmpty()) {
             Text(
                 "Готово к сохранению",
                 style = MaterialTheme.typography.labelLarge,
@@ -295,7 +311,7 @@ fun CaptureScreen(
                 modifier = Modifier.padding(top = 12.dp, bottom = 7.dp),
             )
             LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                items(state.attachments, key = { it.id }) { draft ->
+                items(otherAttachments, key = { it.id }) { draft ->
                     AttachmentCard(draft = draft, onRemove = { viewModel.removeAttachment(draft) })
                 }
             }
@@ -421,10 +437,13 @@ private fun VoiceControl(state: CaptureUiState, compact: Boolean, canRecordAgain
     }
 }
 
+private val AttachmentDraft.isCapturedScreenshot: Boolean
+    get() = mimeType == "image/png" && originalName == "Снимок-экрана.png"
+
 @Composable
-private fun AttachmentCard(draft: AttachmentDraft, onRemove: () -> Unit) {
+private fun AttachmentCard(draft: AttachmentDraft, onRemove: () -> Unit, modifier: Modifier = Modifier.width(292.dp)) {
     Card(
-        modifier = Modifier.width(292.dp),
+        modifier = modifier,
         shape = RoundedCornerShape(16.dp),
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
     ) {
@@ -433,7 +452,7 @@ private fun AttachmentCard(draft: AttachmentDraft, onRemove: () -> Unit) {
             verticalAlignment = Alignment.CenterVertically,
         ) {
             val thumb by androidx.compose.runtime.produceState<android.graphics.Bitmap?>(null, draft.id) {
-                if (draft.mimeType == "image/png" && draft.originalName == "Снимок-экрана.png") value =
+                if (draft.isCapturedScreenshot) value =
                     kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
                         val opts = android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds = true }
                         android.graphics.BitmapFactory.decodeFile(draft.localPath, opts)
@@ -444,8 +463,21 @@ private fun AttachmentCard(draft: AttachmentDraft, onRemove: () -> Unit) {
                     }
             }
             val preview = thumb
-            if (preview != null) Image(preview.asImageBitmap(), "Предпросмотр снимка", Modifier.size(72.dp))
-            else Icon(
+            if (draft.isCapturedScreenshot) {
+                androidx.compose.runtime.LaunchedEffect(preview) {
+                    if (ru.bruce.dispatcherinbox.BuildConfig.DEBUG && preview != null) {
+                        android.util.Log.i("CatchingProjection", "ui_thumbnail_decoded")
+                    }
+                }
+            }
+            if (preview != null) Box(
+                Modifier.size(64.dp).semantics {
+                    contentDescription = "Предпросмотр снимка"
+                    role = androidx.compose.ui.semantics.Role.Image
+                },
+            ) {
+                Image(preview.asImageBitmap(), contentDescription = null, modifier = Modifier.fillMaxSize())
+            } else Icon(
                 attachmentIcon(draft.mimeType),
                 contentDescription = null,
                 tint = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -471,8 +503,11 @@ private fun AttachmentCard(draft: AttachmentDraft, onRemove: () -> Unit) {
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
-            IconButton(onClick = onRemove) {
-                Icon(Icons.Default.Close, contentDescription = "Убрать вложение")
+            IconButton(
+                onClick = onRemove,
+                modifier = Modifier.size(48.dp).semantics { contentDescription = "Убрать вложение" },
+            ) {
+                Icon(Icons.Default.Close, contentDescription = null)
             }
         }
     }

@@ -14,8 +14,12 @@ timeout 150s adb shell am instrument -w -e syntheticProjectionQa true \
   "$pkg.test/androidx.test.runner.AndroidJUnitRunner" | tee projection-system.txt || status=$?
 adb pull "/sdcard/Android/data/$pkg/files/catching-evidence/projection-consent-phases.txt" evidence/ || true
 adb pull "/sdcard/Android/data/$pkg/files/catching-evidence/projection-fixture-frame.png" evidence/ || true
-adb logcat -d -s CatchingProjectionQA:I > evidence/projection-consent-logcat.txt
+adb logcat -d -s CatchingProjectionQA:I CatchingProjection:I MediaProjectionManagerService:I AtomicFile:W > evidence/projection-consent-logcat.txt
 test "$status" = 0
 grep -Fq 'OK (2 tests)' projection-system.txt
 grep -Fq 'PASS real-android-dialog-and-real-frame; no-save-no-send' evidence/projection-consent-phases.txt
 test -s evidence/projection-fixture-frame.png
+test "$(grep -Fc 'terminal=FRAME_READY' evidence/projection-consent-logcat.txt)" = 1
+test "$(grep -Fc 'terminal=DECLINED' evidence/projection-consent-logcat.txt)" = 1
+test "$(grep -Fc 'terminal=' evidence/projection-consent-logcat.txt)" = 2
+grep -Fq 'stage_durable_draft' evidence/projection-consent-logcat.txt
