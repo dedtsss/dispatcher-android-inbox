@@ -163,14 +163,14 @@ jobs:
             adb shell dumpsys activity exit-info ru.bruce.dispatcherinbox > exit-info.txt
             adb shell dumpsys activity processes > processes.txt
             adb shell dumpsys window > windows.txt
-            adb pull /sdcard/Android/data/ru.bruce.dispatcherinbox/files/catching-evidence ./evidence || true
+            adb pull /sdcard/Android/data/ru.bruce.dispatcherinbox/files/catching-evidence/. ./evidence || true
             # Отдельный проход системного снимка не меняет пороги 36+1 основной регрессии.
             # 36 ordinary checks, then the 37th (the handoff seed) in the live-process gate.
             grep -Fq 'OK (36 tests)' instrumentation.txt
             test -s evidence/lifecycle-handoff.png
             scripts/ci/check-capture-process-restart.sh
             adb logcat -d > logcat.txt
-            adb pull /sdcard/Android/data/ru.bruce.dispatcherinbox/files/catching-evidence ./evidence || true
+            adb pull /sdcard/Android/data/ru.bruce.dispatcherinbox/files/catching-evidence/. ./evidence || true
             timeout 120s adb shell am instrument -w -e class 'ru.bruce.dispatcherinbox.WorkRebootRecoveryTest#seedBeforeReboot' ru.bruce.dispatcherinbox.test/androidx.test.runner.AndroidJUnitRunner | tee reboot-seed.txt
             grep -q 'OK (' reboot-seed.txt
             adb reboot
@@ -182,7 +182,7 @@ jobs:
             adb shell dumpsys jobscheduler > reboot-jobs.txt
             timeout 120s adb shell am instrument -w -e class 'ru.bruce.dispatcherinbox.WorkRebootRecoveryTest#verifyAfterRebootWithoutManualSchedule' ru.bruce.dispatcherinbox.test/androidx.test.runner.AndroidJUnitRunner | tee reboot-verify.txt
             grep -q 'OK (' reboot-verify.txt
-            adb pull /sdcard/Android/data/ru.bruce.dispatcherinbox/files/catching-evidence ./evidence || true
+            adb pull /sdcard/Android/data/ru.bruce.dispatcherinbox/files/catching-evidence/. ./evidence || true
             adb shell am force-stop ru.bruce.dispatcherinbox
             timeout 360s adb shell am instrument -w -e class ru.bruce.dispatcherinbox.SyncReliabilityTest ru.bruce.dispatcherinbox.test/androidx.test.runner.AndroidJUnitRunner | tee sync-reliability.txt
             grep -q 'OK (' sync-reliability.txt
