@@ -49,7 +49,7 @@ class ProjectionConsentDeviceTest {
         fun phase(value: String) { trace.appendText("$value\n"); android.util.Log.i("CatchingProjectionQA", value) }
         fun node(selector: BySelector, step: String, timeout: Long = 12000): UiObject2 =
             checkNotNull(device.wait(Until.findObject(selector), timeout)) { "$step · пакет окна: ${device.currentPackageName}" }
-        val shotButton = By.pkg(pkg).text("Снимок экрана")
+        val shotButton = By.pkg(pkg).desc("Снимок экрана").clickable(true)
         val preview = By.pkg(pkg).desc("Предпросмотр снимка")
         val spinner = By.res(sys, "screen_share_mode_spinner")
         val primary = By.pkg(sys).res("android", "button1")
@@ -98,7 +98,21 @@ class ProjectionConsentDeviceTest {
             assertTrue("Действие удаления на $width dp должно помещаться целиком (48×48 dp): $action",
                 action.left >= 0 && action.right <= width * 2 && action.top >= 0 && action.bottom <= height * 2 &&
                     action.width() >= 96 && action.height() >= 96)
-            assertTrue("Превью видно до нижних действий", bounds.top < node(shotButton, "Кнопка помощника после снимка").visibleBounds.top)
+            // Не подменяем доступность прокруткой: повторное действие должно
+            // помещаться сразу рядом с доступным верхним предпросмотром.
+            val shot = device.wait(Until.findObject(shotButton), 6000)
+            if (shot == null) {
+                val scroll = device.findObjects(By.pkg(pkg).scrollable(true)).map { it.visibleBounds }
+                phase("repeat_missing dp=${width}x$height preview=$bounds scroll=$scroll")
+                error("Повторный снимок не виден рядом с предпросмотром на $width dp")
+            }
+            val shotBounds = shot.visibleBounds
+            phase("repeat-target dp=${width}x$height bounds=$shotBounds preview=$bounds clickable=${shot.isClickable} enabled=${shot.isEnabled}")
+            assertTrue("Повторный снимок должен быть доступным действием", shot.isClickable && shot.isEnabled)
+            assertTrue("Повторный снимок должен целиком помещаться сразу под превью на $width dp: $shotBounds",
+                shotBounds.left >= 0 && shotBounds.right <= width * 2 && shotBounds.bottom <= height * 2 &&
+                    shotBounds.width() >= 96 && shotBounds.height() >= 96 &&
+                    shotBounds.top - bounds.bottom in 0..96)
             phase("preview-visible dp=${width}x$height")
         }
         try {
@@ -140,17 +154,18 @@ class ProjectionConsentDeviceTest {
                 photo.copyTo(File(evidence, "projection-fixture-frame.png"), overwrite = true)
                 phase("one-draft-image-with-six-matching-color-markers")
                 assertPreview(360, 640)
-                viewport(390, 844)
-                assertPreview(390, 844)
                 val beforeDenial = readPublishedDraft(journal.baseFile).toString()
                 val bytesBeforeDenial = photo.readBytes()
                 assertEquals(rowsBefore, app.dao.observeAll().first().map { it.item.id }.toSet())
                 assertEquals(pendingBefore, CaptureOutbox.jobs(context, InboxSource.ASSISTANT).toSet())
 
-                node(shotButton, "Повторный запрос с существующим черновиком").click()
+                node(shotButton, "Повторный запрос с существующим черновиком на 360 dp").click()
+                phase("repeat-click dp=360x640")
                 node(spinner, "Новый диалог: согласие не переиспользовано")
                 node(negative, "Отмена в SystemUI").click()
                 node(By.pkg(pkg).textContains("Разрешение не получено"), "Понятный отказ")
+                assertPreview(360, 640)
+                viewport(390, 844)
                 assertPreview(390, 844)
                 assertEquals(beforeDenial, readPublishedDraft(journal.baseFile).toString())
                 assertArrayEquals(bytesBeforeDenial, photo.readBytes())

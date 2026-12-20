@@ -83,6 +83,7 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
@@ -204,6 +205,8 @@ fun CaptureScreen(
             key(screenshot.id) {
                 AttachmentCard(screenshot, onRemove = { viewModel.removeAttachment(screenshot) },
                     modifier = Modifier.fillMaxWidth().padding(bottom = 6.dp))
+                // Последний снимок и повторное действие видны вместе даже при низкой шторке.
+                onScreenshot?.let { ScreenshotAction(it, enabled = !state.isBusy && !confirmed) }
             }
         }
         if (!compact && !editing) Spacer(Modifier.weight(1f))
@@ -244,11 +247,8 @@ fun CaptureScreen(
             OutlinedButton(colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.onSurface), onClick = { viewModel.beginFileSelection(); filePicker.launch("*/*") }, enabled = !state.isBusy && (!compact || !confirmed),
                 modifier = Modifier.weight(1f)) { Icon(Icons.Default.AttachFile, null, Modifier.size(18.dp)); Spacer(Modifier.width(6.dp)); Text("Файл") }
         }
-        onScreenshot?.let { take ->
-            OutlinedButton(onClick = take, enabled = !state.isBusy && !confirmed,
-                modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) {
-                Icon(Icons.Default.Image, null); Spacer(Modifier.width(8.dp)); Text("Снимок экрана")
-            }
+        if (leadingScreenshot == null) {
+            onScreenshot?.let { ScreenshotAction(it, enabled = !state.isBusy && !confirmed) }
         }
         } else {
         Row(Modifier.fillMaxWidth().padding(vertical = 8.dp), horizontalArrangement = Arrangement.spacedBy(16.dp)) {
@@ -346,6 +346,21 @@ fun CaptureScreen(
             Icon(Icons.Default.Close, "Закрыть ассистент")
         }
     }
+    }
+}
+
+@Composable
+private fun ScreenshotAction(onClick: () -> Unit, enabled: Boolean) {
+    OutlinedButton(
+        onClick = onClick,
+        enabled = enabled,
+        modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).semantics {
+            contentDescription = "Снимок экрана"
+        },
+    ) {
+        Icon(Icons.Default.Image, contentDescription = null)
+        Spacer(Modifier.width(8.dp))
+        Text("Снимок экрана", modifier = Modifier.clearAndSetSemantics {})
     }
 }
 
