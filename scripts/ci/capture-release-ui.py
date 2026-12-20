@@ -13,7 +13,7 @@ assert os.environ.get('GITHUB_ACTIONS') == 'true'
 assert os.environ.get('GITHUB_REPOSITORY') == 'dedtsss/dispatcher-android-inbox'
 OUT = Path('visual')
 PKG = 'ru.bruce.dispatcherinbox'
-APK = Path('release/catching-0.6.16-release.apk')
+APK = Path('release/catching-0.6.17-release.apk')
 BASE = Path(os.environ['CATCHING_VISUAL_BASELINE'])
 
 
@@ -163,6 +163,8 @@ try:
     recording_top = target(root, 'Закрыть ассистент')[1]
     assert abs(idle_top - recording_top) <= 4, ('Высота панели изменилась', idle_top, recording_top)
     assert target(root, 'Файл')
+    shot = target(root, 'Снимок экрана')
+    assert shot[2] - shot[0] >= 96 and shot[3] - shot[1] >= 96, ('Незаметная кнопка снимка', shot)
     # Настоящий системный picker открывается при активной записи; отмена не обрывает запись.
     tap(root, 'Файл')
     snapshot('capture-assistant-file-picker-390')

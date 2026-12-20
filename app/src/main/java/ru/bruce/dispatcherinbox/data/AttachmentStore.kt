@@ -53,6 +53,28 @@ class AttachmentStore(private val context: Context) {
         )
     }
 
+    private fun screenPath(id: String): File {
+        require(UUID.fromString(id).toString() == id)
+        return File(stagingDir, "$id-Снимок-экрана.png")
+    }
+    fun discardUnattachedScreen(id: String) {
+        val file = screenPath(id)
+        check(!file.exists() || file.delete())
+    }
+    suspend fun stageScreenshot(id: String, image: android.graphics.Bitmap): AttachmentDraft = withContext(Dispatchers.IO) {
+        DurableFiles.ensureDirectory(stagingDir)
+        val name = "Снимок-экрана.png"
+        val target = screenPath(id)
+        try {
+            FileOutputStream(target).use {
+                check(image.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, it))
+                it.fd.sync()
+            }
+            syncStagingDirectories()
+            AttachmentDraft(id, target.absolutePath, "image/png", name, target.length(), sha256(target))
+        } catch (e: Exception) { target.delete(); throw e }
+    }
+
     suspend fun createVoiceDraft(file: File): AttachmentDraft = withContext(Dispatchers.IO) {
         makeVoiceDurable(file)
         AttachmentDraft(

@@ -149,6 +149,16 @@ class RecordingLifecycleTest {
         val container = (context.applicationContext as DispatcherApplication).container
         val device = UiDevice.getInstance(instrumentation)
         val dir = File(context.getExternalFilesDir(null), "catching-evidence").apply { mkdirs() }
+        val phaseFile = File(dir, "lifecycle-phases.txt")
+        phaseFile.writeText("Фазы сценария Android AVD: elapsed/uptime в миллисекундах от начала теста.\n")
+        val testElapsed = SystemClock.elapsedRealtime()
+        val testUptime = SystemClock.uptimeMillis()
+        fun phase(name: String) {
+            val text = "$name elapsed=${SystemClock.elapsedRealtime() - testElapsed} uptime=${SystemClock.uptimeMillis() - testUptime}"
+            phaseFile.appendText("$text\n")
+            android.util.Log.i("CatchingLifecyclePhase", text)
+        }
+
         container.settingsRepository.setAutoSync(false)
         container.settingsRepository.setDriveAccount("")
         container.settingsRepository.setAssistantOpenMode("voice")
@@ -157,16 +167,22 @@ class RecordingLifecycleTest {
         val intent = Intent(context, AssistantEntryActivity::class.java).setAction(Intent.ACTION_ASSIST)
         val closedAt = java.util.concurrent.atomic.AtomicLong(0)
         lateinit var model: CaptureViewModel
+        phase("activity-launch")
         ActivityScenario.launch<AssistantEntryActivity>(intent).use { scenario ->
+            phase("activity-ready")
             assertTrue(device.wait(Until.hasObject(By.desc("Начать запись")), 10000))
             scenario.onActivity { model = ViewModelProvider(it)[CaptureViewModel::class.java] }
             device.waitForIdle()
             assertTrue(device.takeScreenshot(File(dir, "lifecycle-idle.png")))
             val idleTop = device.findObject(By.desc("Закрыть ассистент")).visibleBounds.top
+            phase("start-request")
             scenario.onActivity { model.startRecording() }
             val recordingWindowStart = SystemClock.elapsedRealtime()
+            phase("start-returned")
             assertTrue(device.wait(Until.hasObject(By.desc("Остановить и сохранить")), 10000))
+            phase("wait-idle-start")
             device.waitForIdle()
+            phase("wait-idle-returned")
             val recordingTop = device.findObject(By.desc("Закрыть ассистент")).visibleBounds.top
             assertTrue("Высота панели изменилась при старте записи", kotlin.math.abs(idleTop - recordingTop) <= 4)
             assertTrue("Файл недоступен во время записи", device.findObject(By.text("Файл")).isEnabled)
@@ -176,7 +192,9 @@ class RecordingLifecycleTest {
                     it.notification.extras.getString("android.title") == "Catching · Идёт запись"
                 }) kotlinx.coroutines.delay(20)
             }
+            phase("recreate-start")
             scenario.recreate()
+            phase("recreate-returned")
             assertTrue(device.wait(Until.hasObject(By.desc("Остановить и сохранить")), 10000))
             scenario.onActivity { model = ViewModelProvider(it)[CaptureViewModel::class.java] }
             scenario.onActivity { activity ->
@@ -185,6 +203,7 @@ class RecordingLifecycleTest {
                 })
             }
             val secondsBefore = model.state.value.recordingSeconds
+            phase("screen-off-start")
             scenario.moveToState(Lifecycle.State.CREATED)
             try {
                 device.sleep()
@@ -195,32 +214,45 @@ class RecordingLifecycleTest {
                 scenario.moveToState(Lifecycle.State.RESUMED)
             }
             withTimeout(10000) { model.state.first { it.isRecording && it.recordingSeconds > secondsBefore } }
+            phase("screen-on-recording")
             assertTrue(device.wait(Until.hasObject(By.desc("Остановить и сохранить")), 10000))
             assertTrue("Во время записи нельзя открыть ввод текста", device.findObject(By.text("Текст")).isEnabled)
+            phase("keyboard-request")
             device.findObject(By.text("Текст")).click()
             val textInput = checkNotNull(device.wait(Until.findObject(
                 By.pkg(context.packageName).clazz("android.widget.EditText").focused(true).enabled(true)), 5000))
+            phase("keyboard-focused")
             textInput.text = marker
             assertTrue(device.wait(Until.hasObject(By.pkg(context.packageName).text(marker)), 5000))
             assertTrue(device.takeScreenshot(File(dir, "lifecycle-recording-with-keyboard.png")))
             val secondsBeforeKeyboard = model.state.value.recordingSeconds
             Thread.sleep(1200)
+            phase("keyboard-close-request")
             device.pressBack()
             withTimeout(5000) { model.state.first { it.isRecording && it.text == marker && it.recordingSeconds > secondsBeforeKeyboard } }
+            phase("keyboard-closed")
             // Настоящий ContentProvider и копирование байтов при работающем MediaRecorder.
             scenario.onActivity { model.addAttachment(Uri.parse("content://ru.bruce.dispatcherinbox.test.originals/original")) }
             withTimeout(10000) { model.state.first { it.isRecording && !it.isBusy && it.attachments.size == 1 } }
+            phase("file-staged")
             assertTrue(device.takeScreenshot(File(dir, "lifecycle-recording-with-file.png")))
+            phase("file-screenshot")
             val release = CompletableDeferred<Unit>()
             val entered = CompletableDeferred<String>()
             CaptureSaveProbe.beforeCopy = { id -> entered.complete(id); release.await() }
             val recordingWindowStop = SystemClock.elapsedRealtime()
-            scenario.onActivity { model.stopRecordingAndSave(); model.stopRecordingAndSave() }
+            var stopCommandOnMain = 0L
+            scenario.onActivity {
+                stopCommandOnMain = SystemClock.elapsedRealtime()
+                model.stopRecordingAndSave(); model.stopRecordingAndSave()
+            }
+            phase("stop-returned mainDispatchMs=${stopCommandOnMain - recordingWindowStop}")
             val visibleSavedAt: Long
             try {
                 assertNotNull("Нет зелёной галочки принятой, но ещё не сохранённой диктовки",
                     device.wait(Until.findObject(By.desc("Принято · сохраним и отправим")), 3000))
                 visibleSavedAt = SystemClock.elapsedRealtime()
+                phase("handoff-visible")
                 assertFalse(model.state.value.localCommitted)
                 assertFalse(device.hasObject(By.text("Отправлено")))
                 assertTrue(device.takeScreenshot(File(dir, "lifecycle-handoff.png")))
@@ -246,6 +278,7 @@ class RecordingLifecycleTest {
             val saved = withTimeout(10000) {
                 container.dao.observeAll().first { entries -> entries.any { it.item.text == marker } }.single { it.item.text == marker }
             }
+            phase("room-commit-observed")
             assertEquals(2, saved.attachments.size)
             assertEquals(1, saved.attachments.count { it.mimeType == "audio/mp4" })
             assertTrue(saved.attachments.single { it.mimeType == "audio/mp4" }.sizeBytes > 0)
@@ -264,6 +297,7 @@ class RecordingLifecycleTest {
             } finally { retriever.release() }
             val wallWindowMillis = recordingWindowStop - recordingWindowStart
             val recorderMillis = checkNotNull(model.lastRecorderDurationMs)
+            phase("duration audio=$recordedMillis recorder=$recorderMillis wall=$wallWindowMillis")
             assertTrue("Длительность M4A расходится с фактическим интервалом MediaRecorder: audio=$recordedMillis recorder=$recorderMillis wall=$wallWindowMillis",
                 kotlin.math.abs(recordedMillis - recorderMillis) <= 700)
             File(dir, "lifecycle-measurements.txt").writeText(

@@ -17,6 +17,9 @@ class InboxRepository(
 
     suspend fun stage(uri: Uri): AttachmentDraft = attachmentStore.stage(uri)
 
+    fun discardUnattachedScreen(id: String) = attachmentStore.discardUnattachedScreen(id)
+    suspend fun stageScreenshot(id: String, image: android.graphics.Bitmap) = attachmentStore.stageScreenshot(id, image)
+
     fun newVoiceFile() = attachmentStore.newVoiceFile()
 
     suspend fun makeVoiceDurable(file: java.io.File) = attachmentStore.makeVoiceDurable(file)
@@ -76,11 +79,10 @@ class InboxRepository(
         if (exists) syncScheduler.scheduleManual()
     }
 
-    suspend fun archiveConfirmed(): Int = dao.archiveAllConfirmed(System.currentTimeMillis())
-
-    suspend fun restoreArchived(id: String) {
-        dao.restoreArchived(id, System.currentTimeMillis())
-    }
+    val delivery = dao.observeDelivery()
+    suspend fun clearDelivered(ids: List<String>) = dao.hideSelectedReceipts(ids, System.currentTimeMillis())
+    suspend fun expireDelivered(now: Long = System.currentTimeMillis()) =
+        dao.hideExpiredReceipts(now, now - java.util.concurrent.TimeUnit.DAYS.toMillis(7))
 
     suspend fun delete(id: String) = ru.bruce.dispatcherinbox.sync.QueueDrainer.withQueueLock {
         val item = dao.getById(id) ?: return@withQueueLock

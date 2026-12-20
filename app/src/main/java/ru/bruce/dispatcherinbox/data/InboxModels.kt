@@ -87,3 +87,9 @@ data class AttachmentDraft(
     val sizeBytes: Long,
     val checksum: String?,
 )
+
+data class DeliveryEntry(
+    @Embedded val item: InboxItemEntity,
+    @Relation(parentColumn = "id", entityColumn = "itemId") val attachments: List<InboxAttachmentEntity>,
+    val confirmed: Boolean,
+)

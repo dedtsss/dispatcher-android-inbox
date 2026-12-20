@@ -39,6 +39,7 @@ data class CaptureUiState(
     val driveConnected: Boolean = false,
     val assistantOpenMode: String? = null,
     val autoStartAssistantRecording: Boolean = false,
+    val measuredAtMs: Long = 0,
     val recordingAmplitude: Float = 0f,
     val recordingLevels: List<Float> = RecordingLevelMeter.emptyHistory(),
     val isBusy: Boolean = false,
@@ -80,11 +81,14 @@ internal class CaptureSession(
     private var lastSavedId: String? = null
     val isCommitted get() = committedId.value != null && source == InboxSource.ASSISTANT
 
+    private var writingScreen: String? = null
+
     init { restoreDraft() }
 
     private fun persistDraft(handoffRequested: Boolean = false): Boolean = runCatching {
         val json = org.json.JSONObject().put("captureId", captureId).put("text", localState.value.text)
             .put("rawVoicePath", rawVoicePath).put("handoffRequested", handoffRequested)
+        writingScreen?.let { json.put("writingScreen", it) }
         json.put("attachments", org.json.JSONArray().apply { localState.value.attachments.forEach { d ->
             put(org.json.JSONObject().put("id", d.id).put("path", d.localPath).put("name", d.originalName)
                 .put("mime", d.mimeType).put("size", d.sizeBytes).put("checksum", d.checksum))
@@ -106,6 +110,10 @@ internal class CaptureSession(
                 AttachmentDraft(d.getString("id"), d.getString("path"), d.optString("mime").takeIf { it.isNotBlank() },
                     d.optString("name").takeIf { it.isNotBlank() }, d.getLong("size"), d.optString("checksum").takeIf { it.isNotBlank() })
             } }.toMutableList()
+            json.optString("writingScreen").takeIf { it.isNotBlank() && drafts.none { d -> d.id == it } }?.let {
+                // Смерть процесса между записью PNG и фиксацией вложения: никогда не отправляем осиротевший файл.
+                repository.discardUnattachedScreen(it)
+            }
             val path = json.optString("rawVoicePath").takeIf { it.isNotBlank() && it != "null" }
             if (path != null && drafts.none { it.localPath == path }) {
                 val file = java.io.File(path)
@@ -178,6 +186,56 @@ internal class CaptureSession(
         addAttachments(listOf(uri))
     }
 
+    private var screenToken: String? = null
+    fun beginScreenshot(): String? {
+        if (stopping || isCommitted || localState.value.isBusy || fileSelection?.isCompleted == false) return null
+        fileSelection = kotlinx.coroutines.CompletableDeferred()
+        localState.value = localState.value.copy(isBusy = true, statusMessage = "Запрашиваем один снимок экрана", isError = false)
+        return java.util.UUID.randomUUID().toString().also { screenToken = it }
+    }
+
+    fun wantsScreenshot(token: String) = screenToken == token
+    fun finishScreenshot(token: String, image: android.graphics.Bitmap?, reason: String?) {
+        if (token != screenToken) { image?.recycle(); return }
+        if (image == null) {
+            screenToken = null
+            if (stopping) attachmentImportFailed = true
+            localState.value = localState.value.copy(isBusy = stopping, isError = true, statusMessage = reason ?: "Снимок недоступен. Можно добавить файл вручную.")
+            fileSelection?.complete(Unit)
+            return
+        }
+        attachmentImportJob = sessionScope.launch {
+            try {
+                writingScreen = token
+                check(persistDraft())
+                val draft = repository.stageScreenshot(token, image)
+                if (screenToken != token) { repository.discardDraft(draft); return@launch }
+                writingScreen = null
+                val prev = localState.value.attachments
+                captureId = java.util.UUID.randomUUID().toString()
+                localState.value = localState.value.copy(attachments = prev + draft)
+                if (!persistDraft()) {
+                    localState.value = localState.value.copy(attachments = prev)
+                    repository.discardDraft(draft)
+                    error("Не удалось закрепить снимок в черновике")
+                }
+                lastSavedId = null
+                localState.value = localState.value.copy(isError = false, localCommitted = false, statusMessage = "Снимок добавлен в черновик")
+            } catch (e: Exception) {
+                if (screenToken == token) {
+                    if (stopping) attachmentImportFailed = true
+                    localState.value = localState.value.copy(statusMessage = "Снимок не добавлен. Можно выбрать файл.", isError = true)
+                }
+            } finally {
+                if (writingScreen == token) writingScreen = null
+                image.recycle()
+                if (screenToken == token) {
+                    screenToken = null; localState.value = localState.value.copy(isBusy = stopping); fileSelection?.complete(Unit)
+                }
+            }
+        }
+    }
+
     fun beginFileSelection() { if (!stopping && !isCommitted) fileSelection = kotlinx.coroutines.CompletableDeferred() }
 
     fun addAttachments(uris: List<Uri>) {
@@ -224,13 +282,14 @@ internal class CaptureSession(
         captureId = java.util.UUID.randomUUID().toString()
         localState.value = localState.value.copy(isBusy = true)
         attachmentImportJob = sessionScope.launch {
-            repository.discardDraft(draft)
-            localState.value = localState.value.copy(
-                isBusy = stopping,
-                attachments = localState.value.attachments - draft,
-                statusMessage = null,
-            )
-            persistDraft()
+            val previous = localState.value.attachments
+            localState.value = localState.value.copy(attachments = previous - draft, statusMessage = null)
+            if (persistDraft()) {
+                runCatching { repository.discardDraft(draft) }
+                localState.value = localState.value.copy(isBusy = stopping)
+            } else {
+                localState.value = localState.value.copy(attachments = previous, isBusy = stopping)
+            }
         }
     }
 
@@ -264,6 +323,7 @@ internal class CaptureSession(
                     val measured = levelMeter.sample(readAmplitude())
                     localState.value = localState.value.copy(
                         recordingAmplitude = measured.level,
+                        measuredAtMs = android.os.SystemClock.uptimeMillis(),
                         recordingLevels = measured.history,
                         recordingSeconds = (android.os.SystemClock.elapsedRealtime() - started) / 1000,
                     )
@@ -349,6 +409,7 @@ internal class CaptureSession(
 
     fun cancelRecording() {
         if (!localState.value.isRecording) return
+        screenToken?.let { screenToken = null; fileSelection?.complete(Unit) }
         amplitudeJob?.cancel()
         levelMeter.reset()
         stopping = true
@@ -469,6 +530,9 @@ class CaptureViewModel(
     internal val lastRecorderDurationMs get() = session.lastRecorderDurationMs
     val close get() = session.close
     fun setText(value: String) = session.setText(value)
+    fun beginScreenshot() = session.beginScreenshot()
+    fun wantsScreenshot(token: String) = session.wantsScreenshot(token)
+    fun finishScreenshot(token: String, image: android.graphics.Bitmap?, reason: String?) = session.finishScreenshot(token, image, reason)
     fun beginFileSelection() = session.beginFileSelection()
     fun addAttachment(uri: Uri) = session.addAttachment(uri)
     fun addAttachments(uris: List<Uri>) = session.addAttachments(uris)

@@ -44,6 +44,65 @@ class AssistantEntryActivity : ComponentActivity() {
         private set
     private var surfaceGeneration = 0
 
+    private var screenToken by mutableStateOf<String?>(null)
+    private var consentToken: String? = null
+    private var grant: Intent? = null
+    private var startedFrame = false
+    private var resumed = false
+    private val handler = android.os.Handler(android.os.Looper.getMainLooper())
+    private val consent = registerForActivityResult(androidx.activity.result.contract.ActivityResultContracts.StartActivityForResult()) { result ->
+        val id = consentToken ?: return@registerForActivityResult
+        consentToken = null
+        if (screenToken != id) return@registerForActivityResult
+        if (result.resultCode != RESULT_OK || result.data == null) {
+            FrameRequest.finish(id, null, "Разрешение не получено. Черновик сохранён, можно прикрепить файл.")
+        } else { grant = result.data; scheduleFrame() }
+    }
+
+    private fun requestFrame(model: CaptureViewModel) {
+        if (screenToken != null || consentToken != null || FrameRequest.id != null) return
+        val id = model.beginScreenshot() ?: return
+        screenToken = id
+        FrameRequest.open(id, { resumed && hasWindowFocus() && model.wantsScreenshot(id) && !isFinishing }) { frame, reason ->
+            screenToken = null; grant = null; startedFrame = false
+            handler.removeCallbacksAndMessages(null)
+            model.finishScreenshot(id, frame, reason)
+        }
+        try {
+            val manager = getSystemService(android.media.projection.MediaProjectionManager::class.java)
+            consentToken = id
+            consent.launch(manager.createScreenCaptureIntent())
+            handler.postDelayed({ if (screenToken == id) FrameRequest.finish(id, null, "Время запроса истекло. Нажмите «Снимок экрана» для повтора.") }, 60_000)
+        } catch (_: Exception) { consentToken = null; FrameRequest.finish(id, null, "Этот Android не открыл разрешение на снимок. Можно прикрепить файл.") }
+    }
+
+    private fun scheduleFrame() {
+        val id = screenToken ?: return
+        if (grant == null || !resumed || !hasWindowFocus() || startedFrame) return
+        // Диалог согласия и наша нижняя панель должны исчезнуть до запроса единственного кадра.
+        handler.postDelayed({
+            val data = grant
+            if (data != null && !startedFrame && screenToken == id && FrameRequest.live(id)) {
+                grant = null; startedFrame = true
+                try { startForegroundService(Intent(this, SingleFrameService::class.java).putExtra("request", id).putExtra("grant", data)) }
+                catch (_: Exception) { FrameRequest.finish(id, null, "Система не разрешила снимок. Можно прикрепить файл.") }
+            }
+        }, 320)
+    }
+
+    override fun onResume() { super.onResume(); resumed = true; scheduleFrame() }
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        if (hasFocus) scheduleFrame() else if (startedFrame) abortFrame()
+    }
+    private fun abortFrame() {
+        val id = screenToken ?: return
+        if (startedFrame) stopService(Intent(this, SingleFrameService::class.java))
+        FrameRequest.finish(id, null, "Съёмка остановлена. Черновик не отправлен.")
+    }
+    override fun onPause() { resumed = false; if (startedFrame || grant != null) abortFrame(); super.onPause() }
+    override fun onDestroy() { abortFrame(); handler.removeCallbacksAndMessages(null); super.onDestroy() }
+
     private fun openSurface() {
         val container = (application as DispatcherApplication).container
         val provider = ViewModelProvider(this, CaptureViewModel.Factory(
@@ -63,10 +122,12 @@ class AssistantEntryActivity : ComponentActivity() {
         openSurface()
         setContent {
             DispatcherInboxTheme {
-                captureModel?.let { model ->
-                    key(model) {
+                val holder = androidx.compose.runtime.saveable.rememberSaveableStateHolder()
+                captureModel?.takeIf { screenToken == null }?.let { model ->
+                    holder.SaveableStateProvider(surfaceGeneration) {
                         AssistantCaptureSheet(
                             viewModel = model,
+                            onScreenshot = { requestFrame(model) },
                             onDismiss = { if (captureModel === model) finish() },
                             onOpenApp = { destination ->
                                 if (captureModel === model) {
@@ -106,6 +167,7 @@ private fun AssistantCaptureSheet(
     viewModel: CaptureViewModel,
     onDismiss: () -> Unit,
     onOpenApp: (String) -> Unit,
+    onScreenshot: () -> Unit,
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val scope = rememberCoroutineScope()
@@ -143,6 +205,7 @@ private fun AssistantCaptureSheet(
                     forceVoiceStart = false,
                     onClose = closeAfterHide,
                     compact = true,
+                    onScreenshot = onScreenshot,
                     onOpenApp = { onOpenApp("capture") },
                     onOpenSettings = { onOpenApp("settings") },
                 )

@@ -16,6 +16,7 @@ class SyncRepairWorker(context: Context, params: WorkerParameters) : CoroutineWo
             if (settings.autoSync && pending.isNotEmpty()) {
                 SyncScheduler(applicationContext, container.settingsRepository).scheduleAutomatic(coalesce = true)
             }
+            container.inboxRepository.expireDelivered()
             OriginalCleanup(container.dao, container.attachmentStore).run(settings)
             if (settings.autoSync) SyncNotifications(applicationContext).update(pending)
             Result.success()

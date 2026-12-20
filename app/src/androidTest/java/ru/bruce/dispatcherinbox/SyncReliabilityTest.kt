@@ -52,27 +52,38 @@ class SyncReliabilityTest {
             id, InboxType.TEXT, "Тест синхронизации", now, now, status, InboxSource.MANUAL, 0, null, null,
         )
         val archivedId = "archive-${System.nanoTime()}"
-        val archivedOriginal = File(context.filesDir, "$archivedId.m4a").apply { writeBytes(byteArrayOf(9, 8, 7)) }
-        dao.insertItemWithAttachments(
-            item(archivedId, InboxStatus.SYNCED).copy(syncedAt = now, remoteId = "confirmed-remote"),
-            listOf(InboxAttachmentEntity("$archivedId-a", archivedId, archivedOriginal.path, "audio/mp4", archivedOriginal.name, archivedOriginal.length(), "test-sha")),
-        )
+        val archivedDir = File(context.filesDir, "inbox-items/$archivedId")
+        val archivedOriginal = File(archivedDir, "fixture.m4a")
         val protectedIds = listOf("queued", "syncing", "error").map { "$archivedId-$it" }
-        protectedIds.forEachIndexed { index, id ->
-            val status = listOf(InboxStatus.QUEUED, InboxStatus.SYNCING, InboxStatus.ERROR)[index]
-            dao.insertItem(item(id, status).copy(syncedAt = null))
+        try {
+            check(archivedDir.mkdirs()) { "Не удалось создать отдельный каталог тестового события" }
+            archivedOriginal.writeBytes(byteArrayOf(9, 8, 7))
+            dao.insertItemWithAttachments(
+                item(archivedId, InboxStatus.SYNCED).copy(syncedAt = now, remoteId = "confirmed-remote"),
+                listOf(InboxAttachmentEntity("$archivedId-a", archivedId, archivedOriginal.path, "audio/mp4", archivedOriginal.name, archivedOriginal.length(), "test-sha")),
+            )
+            protectedIds.forEachIndexed { index, id ->
+                val status = listOf(InboxStatus.QUEUED, InboxStatus.SYNCING, InboxStatus.ERROR)[index]
+                dao.insertItem(item(id, status).copy(syncedAt = null))
+            }
+            assertEquals(0, repo.clearDelivered(listOf(archivedId)))
+            for ((key, remote) in listOf("event/$archivedId" to "confirmed-remote", "item/$archivedId/text" to "confirmed-text", "item/$archivedId/$archivedId-a" to "confirmed-file")) {
+                dao.putDriveId(ru.bruce.dispatcherinbox.drive.DriveCheckpoint("reliability@example.test/$key", remote))
+            }
+            assertEquals(1, repo.clearDelivered(protectedIds + archivedId))
+            assertNotNull(dao.getById(archivedId)!!.item.archivedAt)
+            protectedIds.forEach { id -> assertNull("Очистка затронула $id", dao.getById(id)!!.item.archivedAt) }
+            assertArrayEquals(byteArrayOf(9, 8, 7), archivedOriginal.readBytes())
+            assertEquals(0, repo.clearDelivered(listOf(archivedId)))
+            assertNotNull(dao.getById(archivedId)!!.item.archivedAt)
+            assertArrayEquals(byteArrayOf(9, 8, 7), archivedOriginal.readBytes())
+        } finally {
+            // Полностью подтверждённая фикстура уже проверена. Она не должна участвовать
+            // в независимом сценарии удаления байтов по настройке after_upload.
+            (protectedIds + archivedId).forEach { dao.deleteById(it) }
+            archivedOriginal.delete()
+            archivedDir.delete()
         }
-        assertEquals(1, repo.archiveConfirmed())
-        assertNotNull(dao.getById(archivedId)!!.item.archivedAt)
-        protectedIds.forEach { id -> assertNull("Очистка затронула $id", dao.getById(id)!!.item.archivedAt) }
-        assertArrayEquals(byteArrayOf(9, 8, 7), archivedOriginal.readBytes())
-        repo.restoreArchived(archivedId)
-        assertNull(dao.getById(archivedId)!!.item.archivedAt)
-        assertArrayEquals(byteArrayOf(9, 8, 7), archivedOriginal.readBytes())
-        // Эти queued/error fixtures проверяют защиту архивации. Удаляем их
-        // до отдельного сценария автосинхронизации, чтобы worker видел ровно
-        // одну ожидающую отправки запись и счётчик gateway проверял именно её.
-        protectedIds.forEach { id -> dao.deleteById(id) }
         suspend fun awaitState(id: String, expected: String): InboxItemWithAttachments = withTimeout(15000) {
             while (true) {
                 val result = dao.getById(id)
