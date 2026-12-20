@@ -130,9 +130,11 @@ class AssistantEntryActivity : ComponentActivity() {
             DispatcherInboxTheme {
                 val holder = androidx.compose.runtime.saveable.rememberSaveableStateHolder()
                 captureModel?.takeIf { screenToken == null }?.let { model ->
-                    holder.SaveableStateProvider(surfaceGeneration) {
+                    key(surfaceGeneration) {
                         AssistantCaptureSheet(
                             viewModel = model,
+                            stateHolder = holder,
+                            surfaceId = surfaceGeneration,
                             onScreenshot = { requestFrame(model) },
                             onDismiss = { if (captureModel === model) finish() },
                             onOpenApp = { destination ->
@@ -171,6 +173,8 @@ class AssistantEntryActivity : ComponentActivity() {
 @Composable
 private fun AssistantCaptureSheet(
     viewModel: CaptureViewModel,
+    stateHolder: androidx.compose.runtime.saveable.SaveableStateHolder,
+    surfaceId: Int,
     onDismiss: () -> Unit,
     onOpenApp: (String) -> Unit,
     onScreenshot: () -> Unit,
@@ -206,15 +210,20 @@ private fun AssistantCaptureSheet(
             androidx.compose.foundation.layout.Box(
                 Modifier.background(Brush.verticalGradient(listOf(Color(0xFF23242C), Color(0xFF17181E))))
             ) {
-                CaptureScreen(
-                    viewModel = viewModel,
-                    forceVoiceStart = false,
-                    onClose = closeAfterHide,
-                    compact = true,
-                    onScreenshot = onScreenshot,
-                    onOpenApp = { onOpenApp("capture") },
-                    onOpenSettings = { onOpenApp("settings") },
-                )
+                // При снимке старый Dialog полностью удаляется. Новый должен открыться
+                // с новым состоянием шторки, а редактор сохраняет форму/поле отдельно.
+                stateHolder.SaveableStateProvider(surfaceId) {
+                    CaptureScreen(
+                        viewModel = viewModel,
+                        forceVoiceStart = false,
+                        onClose = closeAfterHide,
+                        compact = true,
+                        onScreenshot = onScreenshot,
+                        onOpenApp = { onOpenApp("capture") },
+                        onOpenSettings = { onOpenApp("settings") },
+                    )
+                }
+
                 androidx.compose.foundation.layout.Box(
                     Modifier.fillMaxWidth().height(1.dp).background(Color.White.copy(alpha = 0.10f))
                 )

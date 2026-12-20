@@ -53,11 +53,48 @@ class ProjectionConsentDeviceTest {
         val spinner = By.res(sys, "screen_share_mode_spinner")
         val primary = By.pkg(sys).res("android", "button1")
         val negative = By.pkg(sys).res("android", "button2")
+        val removeButton = By.pkg(pkg).desc("Убрать вложение")
+        fun viewport(width: Int, height: Int) {
+            device.executeShellCommand("wm size ${width * 2}x${height * 2}")
+            val deadline = android.os.SystemClock.elapsedRealtime() + 5000
+            while (device.displayWidth != width * 2 && android.os.SystemClock.elapsedRealtime() < deadline) Thread.sleep(100)
+            assertEquals("Ширина тестового экрана, px", width * 2, device.displayWidth)
+            assertEquals("Высота тестового экрана, px", height * 2, device.displayHeight)
+        }
+        fun assertPreview(width: Int, height: Int) {
+            val thumbnail = device.wait(Until.findObject(preview), 18000)
+            if (thumbnail == null) {
+                // Читаем только штатные сообщения Catching по известным префиксам:
+                // ни снимков постороннего окна, ни дампа содержимого экрана.
+                val labels = listOf("Разрешение не получено", "Этот Android не открыл", "Время запроса истекло",
+                    "Система не разрешила снимок", "Съёмка остановлена", "Android остановил съёмку",
+                    "Android вернул пустой", "Android не передал снимок", "Не удалось получить снимок",
+                    "Android не разрешил снять", "Не удалось штатно завершить съёмку", "Снимок не добавлен", "Снимок добавлен в черновик")
+                val notice = labels.firstNotNullOfOrNull { prefix -> device.findObject(By.pkg(pkg).textStartsWith(prefix))?.text }
+                val count = if (journal.baseFile.exists())
+                    runCatching { CaptureOutbox.read(journal).getJSONArray("attachments").length() }.getOrNull() else null
+                val close = device.hasObject(By.pkg(pkg).desc("Закрыть ассистент"))
+                val shot = device.hasObject(shotButton)
+                val remove = device.hasObject(removeButton)
+                val save = device.hasObject(By.pkg(pkg).text("Сохранить"))
+                phase("preview_missing width=$width notice=${notice ?: "none"} attachments=${count ?: "none"} close=$close shot=$shot remove=$remove save=$save")
+                error("Предпросмотр не появился; сообщение=${notice ?: "нет"}, вложений=${count ?: "нет"}")
+            }
+            val bounds = checkNotNull(thumbnail).visibleBounds
+            assertTrue("Превью помещается на $width dp", bounds.left >= 0 && bounds.right <= width * 2 &&
+                bounds.top >= 0 && bounds.bottom <= height * 2 && bounds.width() >= 96 && bounds.height() >= 96)
+            val action = node(removeButton, "Доступное действие удаления снимка").visibleBounds
+            assertTrue("Действие удаления на $width dp не обрезано", action.width() >= 96 && action.height() >= 96)
+            assertTrue("Превью видно до нижних действий", bounds.top < node(shotButton, "Кнопка помощника после снимка").visibleBounds.top)
+            phase("preview-visible dp=${width}x$height")
+        }
         try {
             settings.setAutoSync(false)
             settings.setAssistantOpenMode("voice")
             settings.setDefaultOpenMode("voice")
             settings.setAutoStartAssistantRecording(false)
+            device.executeShellCommand("wm density 320")
+            viewport(360, 640)
             ActivityScenario.launch(ProjectionFixtureActivity::class.java).use { fixture ->
                 node(By.pkg(pkg).desc("Контрольный экран Catching"), "Синтетическое окно")
                 fixture.onActivity { it.startActivity(Intent(it, AssistantEntryActivity::class.java).setAction(Intent.ACTION_ASSIST)) }
@@ -70,20 +107,16 @@ class ProjectionConsentDeviceTest {
                 phase("system-mode-entire-screen")
                 node(primary, "Подтверждение в SystemUI").click()
                 phase("system-consent-accepted")
-                if (device.wait(Until.findObject(preview), 18000) == null) {
-                    // Читаем только штатные сообщения Catching по известным префиксам:
-                    // ни снимков постороннего окна, ни дампа содержимого экрана.
-                    val labels = listOf("Разрешение не получено", "Этот Android не открыл", "Время запроса истекло",
-                        "Система не разрешила снимок", "Съёмка остановлена", "Android остановил съёмку",
-                        "Android вернул пустой", "Android не передал снимок", "Не удалось получить снимок",
-                        "Android не разрешил снять", "Не удалось штатно завершить съёмку", "Снимок не добавлен", "Снимок добавлен в черновик")
-                    val notice = labels.firstNotNullOfOrNull { prefix -> device.findObject(By.pkg(pkg).textStartsWith(prefix))?.text }
-                    val count = if (journal.baseFile.exists())
-                        runCatching { CaptureOutbox.read(journal).getJSONArray("attachments").length() }.getOrNull() else null
-                    phase("preview_missing notice=${notice ?: "none"} attachments=${count ?: "none"}")
-                    error("Предпросмотр не появился; сообщение=${notice ?: "нет"}, вложений=${count ?: "нет"}")
+                // Доказательство получения файла не зависит от того, успела ли
+                // открыться панель. В артефакт попадает только проверенный контрольный рисунок.
+                val attached = kotlinx.coroutines.withTimeout(18000) {
+                    var found: org.json.JSONArray? = null
+                    while (found == null) {
+                        val value = runCatching { CaptureOutbox.read(journal).getJSONArray("attachments") }.getOrNull()
+                        if (value != null && value.length() > 0) found = value else kotlinx.coroutines.delay(60)
+                    }
+                    checkNotNull(found)
                 }
-                val attached = CaptureOutbox.read(journal).getJSONArray("attachments")
                 assertEquals(1, attached.length())
                 val entry = attached.getJSONObject(0)
                 assertEquals("image/png", entry.getString("mime"))
@@ -93,6 +126,9 @@ class ProjectionConsentDeviceTest {
                 try { assertFixture(bitmap) } finally { bitmap.recycle() }
                 photo.copyTo(File(evidence, "projection-fixture-frame.png"), overwrite = true)
                 phase("one-draft-image-with-six-matching-color-markers")
+                assertPreview(360, 640)
+                viewport(390, 844)
+                assertPreview(390, 844)
                 val beforeDenial = CaptureOutbox.read(journal).toString()
                 val bytesBeforeDenial = photo.readBytes()
                 assertEquals(rowsBefore, app.dao.observeAll().first().map { it.item.id }.toSet())
@@ -102,13 +138,13 @@ class ProjectionConsentDeviceTest {
                 node(spinner, "Новый диалог: согласие не переиспользовано")
                 node(negative, "Отмена в SystemUI").click()
                 node(By.pkg(pkg).textContains("Разрешение не получено"), "Понятный отказ")
-                node(preview, "После отказа старое вложение осталось")
+                assertPreview(390, 844)
                 assertEquals(beforeDenial, CaptureOutbox.read(journal).toString())
                 assertArrayEquals(bytesBeforeDenial, photo.readBytes())
                 assertEquals(rowsBefore, app.dao.observeAll().first().map { it.item.id }.toSet())
                 assertEquals(pendingBefore, CaptureOutbox.jobs(context, InboxSource.ASSISTANT).toSet())
                 phase("system-consent-denied-existing-draft-and-queue-unchanged")
-                node(By.pkg(pkg).desc("Убрать вложение"), "Удаление снимка из черновика").click()
+                node(removeButton, "Удаление снимка из черновика").click()
                 assertTrue(device.wait(Until.gone(preview), 6000))
                 assertEquals(0, CaptureOutbox.read(journal).getJSONArray("attachments").length())
                 val deadline = android.os.SystemClock.elapsedRealtime() + 3000
@@ -122,6 +158,8 @@ class ProjectionConsentDeviceTest {
             journal.delete()
             phase("PASS real-android-dialog-and-real-frame; no-save-no-send")
         } finally {
+            device.executeShellCommand("wm size reset")
+            device.executeShellCommand("wm density reset")
             settings.setAutoSync(previous.autoSync)
             settings.setAssistantOpenMode(previous.assistantOpenMode)
             settings.setDefaultOpenMode(previous.defaultOpenMode)
