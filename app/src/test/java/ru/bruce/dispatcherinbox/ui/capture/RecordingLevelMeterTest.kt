@@ -55,6 +55,17 @@ class RecordingLevelMeterTest {
         }
     }
 
+    @Test fun visualInputUsesTheSameGateButKeepsAnActualShortDip() {
+        val meter = RecordingLevelMeter()
+        repeat(12) { assertEquals(0f, meter.sample(0).visualPeak, 0f) }
+        val high = meter.sample(19000)
+        val quiet = meter.sample(0)
+        assertTrue(high.visualPeak > high.level)
+        assertEquals(0f, quiet.visualPeak, 0f)
+        assertTrue("Существующая сглаженная амплитуда не менялась", quiet.level in 0f..high.level && quiet.level > 0f)
+        assertEquals(high.history.drop(1), quiet.history.dropLast(1))
+    }
+
     @Test fun clampsInvalidPeaksWithoutNaNOrInstantSaturation() {
         val meter = RecordingLevelMeter()
         assertEquals(0f, meter.sample(-1).level, 0f)

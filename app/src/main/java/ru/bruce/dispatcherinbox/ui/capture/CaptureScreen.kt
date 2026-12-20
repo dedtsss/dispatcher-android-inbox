@@ -411,8 +411,8 @@ private fun FullscreenVoiceControl(state: CaptureUiState, shortScreen: Boolean, 
                     }
                 }
             }
-            RecordingLevelIndicator(state.measuredAtMs, state.recordingAmplitude, state.isRecording, accent,
-                Modifier.fillMaxWidth(0.82f).height(if (shortScreen) 40.dp else 64.dp), barWidth = 3.dp)
+            RecordingLevelIndicator(state.measuredAtMs, state.recordingVisualPeak, state.recordingAmplitude, state.isRecording, accent,
+                Modifier.fillMaxWidth(0.82f).height((if (shortScreen) WaveAppearance.MAIN_SHORT_HEIGHT_DP else WaveAppearance.MAIN_HEIGHT_DP).dp))
             // Место таймера постоянно: старт и остановка не сдвигают основные действия.
             Box(Modifier.height(28.dp), contentAlignment = Alignment.Center) {
                 if (state.isRecording) Text("%02d:%02d".format(state.recordingSeconds / 60, state.recordingSeconds % 60),
@@ -467,8 +467,8 @@ private fun VoiceControl(state: CaptureUiState, compact: Boolean, canRecordAgain
         }
         Text(if (state.isRecording) "%02d:%02d".format(state.recordingSeconds / 60, state.recordingSeconds % 60) else "Голос",
             style = MaterialTheme.typography.titleMedium)
-        RecordingLevelIndicator(state.measuredAtMs, amplitude, state.isRecording, primary,
-            Modifier.fillMaxWidth(0.94f).height(60.dp), barWidth = 3.dp)
+        RecordingLevelIndicator(state.measuredAtMs, state.recordingVisualPeak, amplitude, state.isRecording, primary,
+            Modifier.fillMaxWidth(0.94f).height(WaveAppearance.ASSISTANT_HEIGHT_DP.dp))
 
     }
 }
@@ -689,12 +689,11 @@ private fun formatTime(timestamp: Long): String = journalTimeFormatter.format(In
 
 @Composable
 private fun RecordingLevelIndicator(
-    measuredAtMs: Long, level: Float, recording: Boolean, color: Color,
-    modifier: Modifier = Modifier.width(120.dp).height(24.dp),
-    barWidth: androidx.compose.ui.unit.Dp = 2.dp,
+    measuredAtMs: Long, peak: Float, level: Float, recording: Boolean, color: Color,
+    modifier: Modifier,
 ) {
     val ribbon = remember(recording) { WaveRibbon() }
-    val observed by androidx.compose.runtime.rememberUpdatedState(measuredAtMs to level)
+    val observed by androidx.compose.runtime.rememberUpdatedState(measuredAtMs to peak)
     var frame by remember(recording) { androidx.compose.runtime.mutableLongStateOf(0L) }
     LaunchedEffect(recording) {
         if (recording) while (true) androidx.compose.runtime.withFrameNanos {
@@ -707,17 +706,25 @@ private fun RecordingLevelIndicator(
         contentDescription = "Уровень микрофона"
         stateDescription = if (recording) "Запись · ${(level * 100).toInt()}%" else "Запись остановлена"
     }) {
-        val slot = size.width / RecordingLevelMeter.HISTORY_SIZE
-        drawLine(color.copy(alpha = 0.2f), androidx.compose.ui.geometry.Offset(0f, size.height / 2),
-            androidx.compose.ui.geometry.Offset(size.width, size.height / 2), strokeWidth = 1.dp.toPx())
-        if (recording && frame > 0) repeat(RecordingLevelMeter.HISTORY_SIZE) { index ->
-            val value = ribbon.height(index)
-            if (value > 0f) {
-                val height = (value.coerceIn(0f, 1f) * size.height * 0.92f).coerceAtLeast(1.dp.toPx())
-                drawRoundRect(color.copy(alpha = 0.85f),
-                    topLeft = androidx.compose.ui.geometry.Offset(index * slot + (slot - barWidth.toPx()) / 2, (size.height - height) / 2),
-                    size = androidx.compose.ui.geometry.Size(barWidth.toPx(), height),
-                    cornerRadius = androidx.compose.ui.geometry.CornerRadius(1.dp.toPx()))
+        val centerY = size.height / 2
+        if (!recording) {
+            // Один тихий ориентир до старта. При записи пауза остаётся пустой.
+            val halfTick = minOf(10.dp.toPx(), size.width / 2)
+            drawLine(color.copy(alpha = 0.18f),
+                androidx.compose.ui.geometry.Offset(size.width / 2 - halfTick, centerY),
+                androidx.compose.ui.geometry.Offset(size.width / 2 + halfTick, centerY), strokeWidth = 1.dp.toPx())
+            return@Canvas
+        }
+        if (frame == 0L) return@Canvas
+        val slot = size.width / WaveAppearance.BAR_COUNT
+        val bar = slot * WaveAppearance.BAR_WIDTH_FRACTION
+        repeat(WaveAppearance.BAR_COUNT) { index ->
+            val height = WaveAppearance.barFraction(ribbon.height(index)) * size.height
+            if (height > 0f) {
+                drawRoundRect(color.copy(alpha = WaveAppearance.INK_ALPHA),
+                    topLeft = androidx.compose.ui.geometry.Offset(index * slot + (slot - bar) / 2, centerY - height / 2),
+                    size = androidx.compose.ui.geometry.Size(bar, height),
+                    cornerRadius = androidx.compose.ui.geometry.CornerRadius(minOf(bar, height) / 2))
             }
         }
     }

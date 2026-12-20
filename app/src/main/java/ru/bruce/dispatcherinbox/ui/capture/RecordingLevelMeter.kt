@@ -39,7 +39,7 @@ internal class RecordingLevelMeter {
         if (target == 0f && envelope < 0.02f) envelope = 0f
         history.removeFirst()
         history.addLast(envelope)
-        return RecordingLevel(envelope, history.toList())
+        return RecordingLevel(envelope, history.toList(), visualPeak = target)
     }
 
     companion object {
@@ -51,40 +51,9 @@ internal class RecordingLevelMeter {
     }
 }
 
-internal data class RecordingLevel(val level: Float, val history: List<Float>)
-
-/** Храним только реальные измерения. Время монотонное, задержавшийся микрофон затихает. */
-internal class WaveRibbon(private val bars: Int = RecordingLevelMeter.HISTORY_SIZE) {
-    private val slots = FloatArray(bars + 1)
-    private var last = -1L
-    private var envelope = 0.0
-    private var head = 0
-    private var phase = 0L
-
-    fun frame(now: Long, measured: Long, amplitude: Float) {
-        if (last < 0 || now - last > 400) {
-            slots.fill(0f); envelope = 0.0; phase = 0; last = now
-            return
-        }
-        var cursor = last
-        while (cursor < now) {
-            val dt = minOf(now - cursor, STEP - phase)
-            cursor += dt
-            val target = if (cursor - measured in 0..200) amplitude.coerceIn(0f, 1f).toDouble() else 0.0
-            val tau = if (target > envelope) 65.0 else 115.0
-            envelope += (target - envelope) * (1 - kotlin.math.exp(-dt / tau))
-            if (target == 0.0 && envelope < 0.003) envelope = 0.0
-            phase += dt
-            if (phase == STEP) { head = (head + 1) % slots.size; slots[head] = envelope.toFloat(); phase = 0 }
-        }
-        last = now
-    }
-
-    fun height(index: Int): Float {
-        val a = (head + index + 1) % slots.size
-        val b = (a + 1) % slots.size
-        return slots[a] + (slots[b] - slots[a]) * (phase.toFloat() / STEP)
-    }
-
-    companion object { private const val STEP = 46L }
-}
+internal data class RecordingLevel(
+    val level: Float,
+    val history: List<Float>,
+    // Тот же шумовой порог; лента сама сглаживает эти замеры по реальному времени.
+    val visualPeak: Float = level,
+)

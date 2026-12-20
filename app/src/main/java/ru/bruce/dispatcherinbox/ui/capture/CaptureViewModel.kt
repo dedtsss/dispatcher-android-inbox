@@ -41,6 +41,7 @@ data class CaptureUiState(
     val autoStartAssistantRecording: Boolean = false,
     val measuredAtMs: Long = 0,
     val recordingAmplitude: Float = 0f,
+    val recordingVisualPeak: Float = 0f,
     val recordingLevels: List<Float> = RecordingLevelMeter.emptyHistory(),
     val isBusy: Boolean = false,
     val statusMessage: String? = null,
@@ -317,6 +318,7 @@ internal class CaptureSession(
                 handedOff = false,
                 isRecording = true,
                 recordingAmplitude = 0f,
+                recordingVisualPeak = 0f,
                 recordingLevels = RecordingLevelMeter.emptyHistory(),
                 recordingSeconds = 0,
                 statusMessage = "Идёт запись",
@@ -330,6 +332,7 @@ internal class CaptureSession(
                     val measured = levelMeter.sample(readAmplitude())
                     localState.value = localState.value.copy(
                         recordingAmplitude = measured.level,
+                        recordingVisualPeak = measured.visualPeak,
                         measuredAtMs = android.os.SystemClock.uptimeMillis(),
                         recordingLevels = measured.history,
                         recordingSeconds = (android.os.SystemClock.elapsedRealtime() - started) / 1000,
@@ -352,6 +355,7 @@ internal class CaptureSession(
         localState.value = localState.value.copy(
             isRecording = false,
             recordingAmplitude = 0f,
+            recordingVisualPeak = 0f,
             recordingLevels = RecordingLevelMeter.emptyHistory(),
             isBusy = true,
             statusMessage = "Сохраняем на телефоне…",
@@ -511,6 +515,7 @@ internal class CaptureSession(
             isBusy = false,
             isRecording = false,
             recordingAmplitude = 0f,
+            recordingVisualPeak = 0f,
             recordingLevels = RecordingLevelMeter.emptyHistory(),
             statusMessage = message,
             isError = true,
