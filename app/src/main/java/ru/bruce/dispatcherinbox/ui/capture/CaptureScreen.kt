@@ -503,8 +503,11 @@ private fun AttachmentCard(draft: AttachmentDraft, onRemove: () -> Unit, modifie
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
-            IconButton(onClick = onRemove) {
-                Icon(Icons.Default.Close, contentDescription = "Убрать вложение")
+            IconButton(
+                onClick = onRemove,
+                modifier = Modifier.size(48.dp).semantics { contentDescription = "Убрать вложение" },
+            ) {
+                Icon(Icons.Default.Close, contentDescription = null)
             }
         }
     }

@@ -53,7 +53,8 @@ class ProjectionConsentDeviceTest {
         val spinner = By.res(sys, "screen_share_mode_spinner")
         val primary = By.pkg(sys).res("android", "button1")
         val negative = By.pkg(sys).res("android", "button2")
-        val removeButton = By.pkg(pkg).desc("Убрать вложение")
+        val removeLabel = By.pkg(pkg).desc("Убрать вложение")
+        val removeButton = By.pkg(pkg).desc("Убрать вложение").clickable(true)
         fun viewport(width: Int, height: Int) {
             device.executeShellCommand("wm size ${width * 2}x${height * 2}")
             val deadline = android.os.SystemClock.elapsedRealtime() + 5000
@@ -83,8 +84,19 @@ class ProjectionConsentDeviceTest {
             val bounds = checkNotNull(thumbnail).visibleBounds
             assertTrue("Превью помещается на $width dp", bounds.left >= 0 && bounds.right <= width * 2 &&
                 bounds.top >= 0 && bounds.bottom <= height * 2 && bounds.width() >= 96 && bounds.height() >= 96)
-            val action = node(removeButton, "Доступное действие удаления снимка").visibleBounds
-            assertTrue("Действие удаления на $width dp не обрезано", action.width() >= 96 && action.height() >= 96)
+            val remove = device.wait(Until.findObject(removeButton), 6000)
+            if (remove == null) {
+                // Измерять дочернюю иконку вместо действия нельзя.
+                val named = device.findObject(removeLabel)
+                phase("remove_not_clickable width=$width node=${named?.className} bounds=${named?.visibleBounds}")
+                error("Нет кликабельной кнопки удаления на $width dp")
+            }
+            val action = remove.visibleBounds
+            phase("remove-target dp=${width}x$height bounds=$action clickable=${remove.isClickable} enabled=${remove.isEnabled}")
+            assertTrue("Действие удаления на $width dp недоступно", remove.isClickable && remove.isEnabled)
+            assertTrue("Действие удаления на $width dp должно помещаться целиком (48×48 dp): $action",
+                action.left >= 0 && action.right <= width * 2 && action.top >= 0 && action.bottom <= height * 2 &&
+                    action.width() >= 96 && action.height() >= 96)
             assertTrue("Превью видно до нижних действий", bounds.top < node(shotButton, "Кнопка помощника после снимка").visibleBounds.top)
             phase("preview-visible dp=${width}x$height")
         }
