@@ -33,6 +33,7 @@ class ProjectionConsentDeviceTest {
         assertEquals("захват допускается только на отключённом от сети эмуляторе", "1",
             device.executeShellCommand("settings get global airplane_mode_on").trim())
         val context = instrumentation.targetContext
+        assertPassiveObserver(context.cacheDir)
         val pkg = context.packageName
         val sys = "com.android.systemui"
         val app = (context.applicationContext as DispatcherApplication).container
@@ -73,7 +74,7 @@ class ProjectionConsentDeviceTest {
                     "Android не разрешил снять", "Не удалось штатно завершить съёмку", "Снимок не добавлен", "Снимок добавлен в черновик")
                 val notice = labels.firstNotNullOfOrNull { prefix -> device.findObject(By.pkg(pkg).textStartsWith(prefix))?.text }
                 val count = if (journal.baseFile.exists())
-                    runCatching { CaptureOutbox.read(journal).getJSONArray("attachments").length() }.getOrNull() else null
+                    runCatching { readPublishedDraft(journal.baseFile).getJSONArray("attachments").length() }.getOrNull() else null
                 val close = device.hasObject(By.pkg(pkg).desc("Закрыть ассистент"))
                 val shot = device.hasObject(shotButton)
                 val remove = device.hasObject(removeButton)
@@ -124,7 +125,7 @@ class ProjectionConsentDeviceTest {
                 val attached = kotlinx.coroutines.withTimeout(18000) {
                     var found: org.json.JSONArray? = null
                     while (found == null) {
-                        val value = runCatching { CaptureOutbox.read(journal).getJSONArray("attachments") }.getOrNull()
+                        val value = runCatching { readPublishedDraft(journal.baseFile).getJSONArray("attachments") }.getOrNull()
                         if (value != null && value.length() > 0) found = value else kotlinx.coroutines.delay(60)
                     }
                     checkNotNull(found)
@@ -141,7 +142,7 @@ class ProjectionConsentDeviceTest {
                 assertPreview(360, 640)
                 viewport(390, 844)
                 assertPreview(390, 844)
-                val beforeDenial = CaptureOutbox.read(journal).toString()
+                val beforeDenial = readPublishedDraft(journal.baseFile).toString()
                 val bytesBeforeDenial = photo.readBytes()
                 assertEquals(rowsBefore, app.dao.observeAll().first().map { it.item.id }.toSet())
                 assertEquals(pendingBefore, CaptureOutbox.jobs(context, InboxSource.ASSISTANT).toSet())
@@ -151,14 +152,14 @@ class ProjectionConsentDeviceTest {
                 node(negative, "Отмена в SystemUI").click()
                 node(By.pkg(pkg).textContains("Разрешение не получено"), "Понятный отказ")
                 assertPreview(390, 844)
-                assertEquals(beforeDenial, CaptureOutbox.read(journal).toString())
+                assertEquals(beforeDenial, readPublishedDraft(journal.baseFile).toString())
                 assertArrayEquals(bytesBeforeDenial, photo.readBytes())
                 assertEquals(rowsBefore, app.dao.observeAll().first().map { it.item.id }.toSet())
                 assertEquals(pendingBefore, CaptureOutbox.jobs(context, InboxSource.ASSISTANT).toSet())
                 phase("system-consent-denied-existing-draft-and-queue-unchanged")
                 node(removeButton, "Удаление снимка из черновика").click()
                 assertTrue(device.wait(Until.gone(preview), 6000))
-                assertEquals(0, CaptureOutbox.read(journal).getJSONArray("attachments").length())
+                assertEquals(0, readPublishedDraft(journal.baseFile).getJSONArray("attachments").length())
                 val deadline = android.os.SystemClock.elapsedRealtime() + 3000
                 while (photo.exists() && android.os.SystemClock.elapsedRealtime() < deadline) kotlinx.coroutines.delay(30)
                 assertFalse(photo.exists())
@@ -177,6 +178,30 @@ class ProjectionConsentDeviceTest {
             settings.setDefaultOpenMode(previous.defaultOpenMode)
             settings.setAutoStartAssistantRecording(previous.autoStartAssistantRecording)
         }
+    }
+
+    // AtomicFile.openRead — операция восстановления, а не наблюдатель:
+    // при открытом обновлении она может удалить .new писателя. Только опубликованный base.
+    private fun readPublishedDraft(baseFile: File) = org.json.JSONObject(baseFile.readText(Charsets.UTF_8))
+
+    private fun assertPassiveObserver(cacheDir: File) {
+        val base = File.createTempFile("projection-draft-observer-", ".json", cacheDir)
+        val writer = android.util.AtomicFile(base)
+        try {
+            val first = writer.startWrite()
+            first.write("""{"attachments":[]}""".toByteArray(Charsets.UTF_8))
+            writer.finishWrite(first)
+
+            val next = writer.startWrite()
+            try {
+                next.write("""{"attachments":[{}]}""".toByteArray(Charsets.UTF_8))
+                assertEquals("Пока запись открыта, виден только прежний состав", 0,
+                    readPublishedDraft(base).getJSONArray("attachments").length())
+                assertTrue("Чтение наблюдателя не должно затрагивать .new", File(base.path + ".new").isFile)
+            } finally { writer.finishWrite(next) }
+            assertEquals("После завершения записи новый состав опубликован", 1,
+                readPublishedDraft(base).getJSONArray("attachments").length())
+        } finally { writer.delete() }
     }
 
     private fun assertFixture(bitmap: Bitmap) {
