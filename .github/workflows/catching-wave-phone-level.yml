@@ -1,0 +1,46 @@
+name: CatCatching · Android 15 microphone level only
+on:
+  push:
+    branches: [qa/catching-wave-phone-level]
+permissions:
+  contents: read
+jobs:
+  level-ui:
+    runs-on: ubuntu-latest
+    timeout-minutes: 22
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: android-actions/setup-android@v4
+      - run: sdkmanager 'platforms;android-36' 'build-tools;35.0.0'
+      - name: Build debug application and Android instrumentation only
+        run: ./gradlew --no-daemon :app:assembleDebug :app:assembleDebugAndroidTest
+      - name: Enable KVM on the disposable standard runner
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - name: Run existing waveform test (main and compact CaptureScreen)
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 35
+          arch: x86_64
+          profile: pixel_2
+          script: |
+            adb shell wm density 320
+            adb shell wm size 720x1280
+            adb shell wm density
+            adb shell wm size
+            adb install app/build/outputs/apk/debug/app-debug.apk
+            adb install app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
+            adb shell pm grant ru.bruce.dispatcherinbox android.permission.RECORD_AUDIO
+            adb shell pm grant ru.bruce.dispatcherinbox android.permission.POST_NOTIFICATIONS
+            scripts/ci/prepare-android-offline.sh connectivity-offline.txt
+            bash -euo pipefail -c 'timeout 180s adb shell am instrument -w -e class ru.bruce.dispatcherinbox.RecordingLevelUiTest ru.bruce.dispatcherinbox.test/androidx.test.runner.AndroidJUnitRunner | tee waveform-instrumentation.txt'
+            grep -Fq 'OK (1 test)' waveform-instrumentation.txt
+            adb shell cat /sdcard/Android/data/ru.bruce.dispatcherinbox/files/catching-evidence/meter-measurements.txt
