@@ -251,7 +251,7 @@ jobs:
             test -n "$schema_version"
             cp "$schema_dir/$schema_version.json" "visual-proof/room-schema-$variant-$schema_version.json"
           done
-          for path in evidence/lifecycle-local-commit.png evidence/lifecycle-handoff.png evidence/lifecycle-recording-with-file.png evidence/lifecycle-*.txt evidence/projection-consent*.txt evidence/projection-fixture-frame.png evidence/reboot-*.txt evidence/meter-low.png evidence/meter-loud.png evidence/meter-*.txt instrumentation.txt projection-system.txt restart.txt restart-proof/*.txt reboot-seed.txt reboot-verify.txt reboot-jobs.txt sync-reliability.txt installed-package.txt release/source-head.txt release/certificate.txt release/package.txt upgrade-evidence/*-verify.txt upgrade-evidence/*-before-upgrade.txt upgrade-evidence/published-v0615-proof.txt upgrade-evidence/v2-debug-writer-*.txt; do
+          for path in evidence/lifecycle-local-commit.png evidence/lifecycle-handoff.png evidence/lifecycle-recording-with-file.png evidence/lifecycle-*.txt evidence/projection-consent*.txt evidence/projection-fixture-frame.png evidence/reboot-*.txt evidence/meter-low.png evidence/meter-loud.png evidence/meter-pause.png evidence/meter-failure.png evidence/compact-meter-failure.png evidence/meter-*.txt instrumentation.txt projection-system.txt restart.txt restart-proof/*.txt reboot-seed.txt reboot-verify.txt reboot-jobs.txt sync-reliability.txt installed-package.txt release/source-head.txt release/certificate.txt release/package.txt upgrade-evidence/*-verify.txt upgrade-evidence/*-before-upgrade.txt upgrade-evidence/published-v0615-proof.txt upgrade-evidence/v2-debug-writer-*.txt; do
             [ ! -f "$path" ] || cp "$path" visual-proof/
           done
           python3 - <<'PYTHON'
