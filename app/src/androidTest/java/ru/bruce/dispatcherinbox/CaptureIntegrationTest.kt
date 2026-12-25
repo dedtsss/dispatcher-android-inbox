@@ -52,7 +52,18 @@ class CaptureIntegrationTest {
         ActivityScenario.launch(MainActivity::class.java).use { scenario ->
             assertTrue(device.wait(Until.hasObject(By.desc("Начать запись")), 10000))
             device.findObject(By.text("Очередь")).click()
-            assertTrue("Capture не получил сохранённое состояние Room", device.wait(
+            // The new accessible queue header intentionally combines visible preview,
+            // type and status in its contentDescription. Actual Room values still must match.
+            val rowSelector = By.pkg(context.packageName).descContains("Offline оригинал")
+            val row = checkNotNull(device.wait(Until.findObject(rowSelector), 10000)) {
+                "Очередь не показывает сохранённое состояние Room"
+            }
+            assertTrue(row.contentDescription.contains("Offline оригинал"))
+            assertEquals(text, container.dao.getById(savedText.id)!!.item.text)
+            assertEquals(InboxStatus.QUEUED, container.dao.getById(savedText.id)!!.item.status)
+            val rb = row.visibleBounds
+            assertTrue(device.click(rb.centerX(), rb.centerY()))
+            assertTrue("Подробности очереди не показывают исходный текст", device.wait(
                 Until.hasObject(By.pkg(context.packageName).textContains("Offline оригинал")), 10000))
             device.findObject(By.text("Записать")).click()
             assertTrue(device.wait(Until.hasObject(By.desc("Начать запись")), 10000))

@@ -192,19 +192,52 @@ class ComposerFilesDeviceTest {
         val intent = Intent(context, LevelMeterTestActivity::class.java)
         try {
             ActivityScenario.launch<LevelMeterTestActivity>(intent).use { scenario ->
-                node(By.clazz("android.widget.EditText").focused(true))
-                node(mic)
-                device.pressBack()
-                val base = "content://ru.bruce.dispatcherinbox.test.originals/"
-                scenario.onActivity { it.model.addAttachments(listOf(android.net.Uri.parse(base + "one"), android.net.Uri.parse(base + "two"))) }
-                node(By.text("Вложения: 2"))
-                reveal(By.descStartsWith("Убрать вложение 1:")).click()
-                node(By.text("Вложения: 1"))
-                reveal(By.descStartsWith("Убрать вложение 1:")).click()
-                node(mic).click()
-                node(By.desc("Остановить и сохранить"))
-                node(By.text("Отменить запись")).click()
-                node(mic)
+                lateinit var model: ru.bruce.dispatcherinbox.ui.capture.CaptureViewModel
+                scenario.onActivity { model = it.model }
+                val beforeRows = app.dao.observeAll().first().map { it.item.id }.toSet()
+                try {
+                    node(By.clazz("android.widget.EditText").focused(true))
+                    node(mic)
+                    // Hide the keyboard without dispatching a navigation Back event. The text editor remains open.
+                    scenario.onActivity { activity -> activity.getSystemService(android.view.inputmethod.InputMethodManager::class.java)
+                        .hideSoftInputFromWindow(activity.window.decorView.windowToken, 0) }
+                    val base = "content://ru.bruce.dispatcherinbox.test.originals/"
+                    scenario.onActivity { it.model.addAttachments(listOf(android.net.Uri.parse(base + "one"), android.net.Uri.parse(base + "two"))) }
+                    node(By.text("Вложения: 2"))
+                    reveal(By.descStartsWith("Убрать вложение 1:")).click()
+                    node(By.text("Вложения: 1"))
+                    reveal(By.descStartsWith("Убрать вложение 1:")).click()
+                    // Do not click a previous layout's node during the asynchronous file removal.
+                    assertTrue(device.wait(Until.gone(By.textStartsWith("Вложения:")), 15000))
+                    val visibleDone = android.os.SystemClock.elapsedRealtime()
+                    val ready = withTimeout(15000) { model.state.first { it.attachments.isEmpty() && !it.isBusy } }
+                    assertFalse(ready.isRecording)
+                    assertFalse(ready.isError)
+                    node(By.desc("Поле текста"))
+                    // Immediate genuine user tap after visible completion and an enabled current control.
+                    assertTrue(tapFresh(mic, 3000))
+                    val clicked = android.os.SystemClock.elapsedRealtime()
+                    val active = withTimeout(12000) { model.state.first { it.isRecording || it.isError } }
+                    assertTrue("Запись не запустилась: ${active.statusMessage}; elapsed=${clicked-visibleDone}ms", active.isRecording)
+                    android.util.Log.i("CatchingComposer", "lastFileRemovalTapMs=${clicked-visibleDone}; recording=${active.isRecording}")
+                    node(By.desc("Остановить и сохранить"))
+                    assertTrue(tapFresh(By.text("Отменить запись")))
+                    withTimeout(12000) { model.state.first { !it.isRecording && !it.isBusy } }
+                    node(mic)
+                    assertEquals(beforeRows, app.dao.observeAll().first().map { it.item.id }.toSet())
+                    // A second real tap starts and stops a fresh recording, producing exactly one queued M4A.
+                    assertTrue(tapFresh(mic))
+                    node(By.desc("Остановить и сохранить"))
+                    delay(1350)
+                    assertTrue(tapFresh(By.desc("Остановить и сохранить")))
+                    val saved = withTimeout(40000) { app.dao.observeAll().first { rows -> rows.any { it.item.id !in beforeRows } }.single { it.item.id !in beforeRows } }
+                    assertEquals(InboxStatus.QUEUED, saved.item.status)
+                    assertEquals(InboxType.VOICE, saved.item.type)
+                    assertTrue(File(saved.attachments.single().localPath).length() > 0)
+                } finally {
+                    if (model.state.value.isRecording) instrumentation.runOnMainSync { model.cancelRecording() }
+                    withTimeout(15000) { model.state.first { !it.isRecording && !it.isBusy } }
+                }
             }
         } finally { app.settingsRepository.setDefaultOpenMode("voice") }
     }

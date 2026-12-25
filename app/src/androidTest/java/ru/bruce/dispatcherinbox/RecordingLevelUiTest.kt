@@ -65,6 +65,24 @@ class RecordingLevelUiTest {
         fail("$label: точный нулевой визуальный кадр за 2с не подтверждён: ${elapsed}ms, ${lastHeight}px")
     }
 
+    private fun freshButtonBounds(device: UiDevice, selector: androidx.test.uiautomator.BySelector): android.graphics.Rect {
+        repeat(3) {
+            try {
+                val button = device.wait(Until.findObject(selector), 5000)
+                if (button != null && button.isEnabled) {
+                    val b = button.visibleBounds
+                    if (b.width() > 0 && b.height() > 0) return b
+                }
+            } catch (_: androidx.test.uiautomator.StaleObjectException) { }
+        }
+        error("Свежая активная кнопка не найдена: $selector")
+    }
+
+    private fun tapFresh(device: UiDevice, selector: androidx.test.uiautomator.BySelector) {
+        val b = freshButtonBounds(device, selector)
+        assertTrue(device.click(b.centerX(), b.centerY()))
+    }
+
     private fun checkpoint(label: String) {
         val privateDir = File(InstrumentationRegistry.getInstrumentation().targetContext.filesDir, "catching-ux-evidence").apply { mkdirs() }
         File(privateDir, "meter-checkpoints.txt").appendText(label+"\n")
@@ -137,7 +155,7 @@ class RecordingLevelUiTest {
                 checkpoint("geometry: $label = ${visibleHeight}dp")
                 return visibleHeight
             }
-            device.findObject(By.desc("Начать запись")).click()
+            tapFresh(device, By.desc("Начать запись").enabled(true))
             assertTrue(device.wait(Until.hasObject(By.desc("Остановить и сохранить")), 5000))
             assertEquals(0f, phase(0, "silence"), 0f)
             val low = phase(256, "low")
@@ -150,7 +168,7 @@ class RecordingLevelUiTest {
             fixture.testPeak = 0
             exactZeroFrame(liveBounds, pauseStart, "fullscreen-pause-right", false)
             assertEquals(0f, phase(0, "pause"), 0f)
-            device.findObject(By.desc("Остановить и сохранить")).click()
+            tapFresh(device, By.desc("Остановить и сохранить").enabled(true))
             assertTrue(device.wait(Until.hasObject(By.desc("Начать запись").enabled(true)), 10000))
             state = fixture.model.state.value
             assertFalse(state.isRecording)
@@ -164,23 +182,23 @@ class RecordingLevelUiTest {
             assertTrue(File(saved.attachments.single().localPath).length() > 0)
             assertEquals("queued", saved.item.status)
             // Новый настоящий recorder, но управляемый нулевой пик: старые полоски не возвращаются.
-            device.findObject(By.desc("Начать запись")).click()
+            tapFresh(device, By.desc("Начать запись").enabled(true))
             assertTrue(device.wait(Until.hasObject(By.desc("Остановить и сохранить")), 5000))
             phase(0, "restart", screenshot = false)
             state = fixture.model.state.value
             assertTrue(state.recordingLevels.all { it == 0f })
             delay(600) // Вместе с восемью измерениями запись длится >1 секунды.
-            device.findObject(By.desc("Остановить и сохранить")).click()
+            tapFresh(device, By.desc("Остановить и сохранить").enabled(true))
             assertTrue(device.wait(Until.hasObject(By.desc("Начать запись").enabled(true)), 10000))
             withTimeout(40000) { container.dao.observeAll().first { rows -> rows.count { it.item.id !in before } == 2 } }
             // A third recording exercises the actual full-screen cancellation while visibly loud.
-            device.findObject(By.desc("Начать запись")).click()
+            tapFresh(device, By.desc("Начать запись").enabled(true))
             assertTrue(device.wait(Until.hasObject(By.desc("Остановить и сохранить")), 5000))
             assertTrue(phase(16000, "cancel-loud") >= 2f)
             val beforeCancel = container.dao.observeAll().first().map { it.item.id }.toSet()
-            val cancel = device.findObject(By.text("Отменить запись"))
+            val cancel = freshButtonBounds(device, By.text("Отменить запись").enabled(true))
             val cancelStart = android.os.SystemClock.elapsedRealtime()
-            cancel.click()
+            assertTrue(device.click(cancel.centerX(), cancel.centerY()))
             // Full-screen spacer can move as the cancellation row disappears; measure the actual idle Canvas.
             assertTrue(device.wait(Until.hasObject(By.desc("Начать запись").enabled(true)), 2000))
             val cancelBounds = device.findObject(By.desc("Уровень микрофона")).visibleBounds
@@ -251,7 +269,7 @@ class RecordingLevelUiTest {
                 checkpoint("geometry compact: $label = ${visible}dp")
                 return visible
             }
-            device.findObject(By.desc("Начать запись")).click()
+            tapFresh(device, By.desc("Начать запись").enabled(true))
             assertTrue(device.wait(Until.hasObject(By.desc("Остановить и сохранить")), 5000))
             assertTrue("Искусственная тишина не дала ноль", phase(0, "silence") == 0f)
             val low = phase(256, "low")
@@ -267,12 +285,12 @@ class RecordingLevelUiTest {
             assertEquals(before, container.dao.observeAll().first().map { it.item.id }.toSet())
             assertTrue(device.wait(Until.hasObject(By.desc("Начать запись").enabled(true)), 10000))
             assertEquals(idle, bounds())
-            device.findObject(By.desc("Начать запись")).click()
+            tapFresh(device, By.desc("Начать запись").enabled(true))
             assertTrue(device.wait(Until.hasObject(By.desc("Остановить и сохранить")), 5000))
             assertTrue(phase(0, "restart") == 0f)
             assertTrue(model.state.value.recordingLevels.all { it == 0f })
             phase(2048, "restart-mid")
-            device.findObject(By.desc("Остановить и сохранить")).click()
+            tapFresh(device, By.desc("Остановить и сохранить").enabled(true))
             checkpoint("waiting for local event")
             val saved = withTimeout(40000) {
                 container.dao.observeAll().first { rows -> rows.any { it.item.id !in before } }.single { it.item.id !in before }
