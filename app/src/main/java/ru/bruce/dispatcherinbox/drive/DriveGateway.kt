@@ -1,5 +1,7 @@
 package ru.bruce.dispatcherinbox.drive
 
+import ru.bruce.dispatcherinbox.data.inSelectionOrder
+
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -40,7 +42,7 @@ class DriveGateway(
                 val bytes = text.toByteArray(Charsets.UTF_8)
                 parts += RawPart("text", "note.txt", "text/plain", bytes.toRequestBody("text/plain; charset=utf-8".toMediaType()), md5(bytes))
             }
-            item.attachments.sortedBy { it.id }.forEach { attachment ->
+            item.attachments.inSelectionOrder().forEach { attachment ->
                 val file = File(attachment.localPath)
                 check(file.isFile) { "Локальный оригинал не найден: ${attachment.originalName ?: attachment.id}" }
                 val mime = attachment.mimeType ?: "application/octet-stream"

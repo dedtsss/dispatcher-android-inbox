@@ -45,7 +45,12 @@ internal object CaptureOutbox {
     fun failed(context: Context, source: String): List<String> =
         jobs(context, source).filter { it in knownFailures.value || failure(context, it).isFile }
 
-    fun fail(context: Context, id: String, error: Exception) {
+    fun fail(context: Context, id: String, error: Exception, stage: String = "outbox") {
+        val location = error.stackTrace.firstOrNull { it.className.startsWith("ru.bruce.dispatcherinbox.") }
+        // Диагностика не содержит текста записей, ключей, имен файлов и путей.
+        android.util.Log.w("CatchingCapture",
+            "Не удалось сохранить запись: этап=$stage, ошибка=${error.javaClass.simpleName}, " +
+                "место=${location?.className}:${location?.lineNumber}")
         noteFailure(id) // Повтор доступен даже при невозможности записать файл ошибки.
         runCatching {
             java.io.FileOutputStream(failure(context, id)).use {

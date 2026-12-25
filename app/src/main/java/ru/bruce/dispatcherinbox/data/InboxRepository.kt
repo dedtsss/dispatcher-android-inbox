@@ -33,6 +33,7 @@ class InboxRepository(
         onLocalCommit: (InboxItemEntity) -> Unit = {},
         captureId: String? = null,
         scheduleSync: Boolean = true,
+        textOrigin: String? = InboxTextOrigin.AUTHORED,
     ): InboxItemEntity = commitLock.withLock {
         require(captureId == null || captureId.matches(Regex("[A-Za-z0-9-]+")))
         captureId?.let { id ->
@@ -49,10 +50,11 @@ class InboxRepository(
             catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
             catch (error: Exception) { syncScheduler.recordSchedulingFailure(error) }
         }
-        val item = factory.create(text, drafts, source).let { if (captureId == null) it else it.copy(id = captureId) }
+        val item = factory.create(text, drafts, source, textOrigin = textOrigin)
+            .let { if (captureId == null) it else it.copy(id = captureId) }
         val attachments = mutableListOf<InboxAttachmentEntity>()
         try {
-            drafts.forEach { attachments += attachmentStore.commit(item.id, it) }
+            drafts.forEachIndexed { index, draft -> attachments += attachmentStore.commit(item.id, draft).copy(selectionIndex = index) }
             dao.insertItemWithAttachments(item, attachments)
         } catch (error: Exception) {
             attachmentStore.deleteAttachments(attachments)

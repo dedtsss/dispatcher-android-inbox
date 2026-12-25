@@ -58,8 +58,8 @@ class ProjectionConsentDeviceTest {
         val spinner = By.res(sys, "screen_share_mode_spinner")
         val primary = By.pkg(sys).res("android", "button1")
         val negative = By.pkg(sys).res("android", "button2")
-        val removeLabel = By.pkg(pkg).desc("Убрать вложение")
-        val removeButton = By.pkg(pkg).desc("Убрать вложение").clickable(true)
+        val removeLabel = By.pkg(pkg).descStartsWith("Убрать вложение 1:")
+        val removeButton = By.pkg(pkg).descStartsWith("Убрать вложение 1:").clickable(true)
         fun viewport(width: Int, height: Int) {
             device.executeShellCommand("wm size ${width * 2}x${height * 2}")
             val deadline = android.os.SystemClock.elapsedRealtime() + 5000

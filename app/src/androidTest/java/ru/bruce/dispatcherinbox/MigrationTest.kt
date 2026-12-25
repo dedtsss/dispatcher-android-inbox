@@ -21,11 +21,15 @@ class MigrationTest {
             assertFalse(settings.autoSync)
         }
         val room = Room.databaseBuilder(context, InboxDatabase::class.java, "dispatcher-inbox.db")
-            .addMigrations(InboxDatabase.MIGRATION_1_3, InboxDatabase.MIGRATION_2_3, InboxDatabase.MIGRATION_3_4, InboxDatabase.MIGRATION_4_5).build()
+            .addMigrations(
+                InboxDatabase.MIGRATION_1_3, InboxDatabase.MIGRATION_2_3, InboxDatabase.MIGRATION_3_4,
+                InboxDatabase.MIGRATION_4_5, InboxDatabase.MIGRATION_5_6,
+            ).build()
         try {
             for (status in listOf("queued", "error", "synced")) {
                 val saved = room.inboxDao().getById("upgrade-$status")!!
                 assertEquals("  исходник\nЮникод  ", saved.item.text)
+                assertEquals("voice", saved.item.type)
                 assertEquals(status, saved.item.status)
                 assertEquals(123L, saved.item.createdAt)
                 assertEquals(456L, saved.item.updatedAt)
@@ -38,7 +42,9 @@ class MigrationTest {
                 assertNull(saved.item.syncedAt)
                 assertNull(saved.item.originalsDeletedAt)
                 assertNull(saved.item.archivedAt)
+                assertNull(saved.item.textOrigin)
                 val attachment = saved.attachments.single()
+                assertNull(attachment.selectionIndex)
                 assertEquals("исходник.m4a", attachment.originalName)
                 assertEquals("audio/mp4", attachment.mimeType)
                 assertEquals(5L, attachment.sizeBytes)
@@ -48,7 +54,7 @@ class MigrationTest {
                 assertEquals(MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it) }, attachment.checksum)
             }
             if (args.getString("historicalDrive") == "true") assertEquals("reserved-drive-id", room.inboxDao().driveId("upgrade/account"))
-            assertEquals(5, room.openHelper.writableDatabase.version)
+            assertEquals(6, room.openHelper.writableDatabase.version)
         } finally { room.close() }
     }
 }

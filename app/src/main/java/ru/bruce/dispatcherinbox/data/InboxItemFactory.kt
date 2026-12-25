@@ -11,15 +11,22 @@ class InboxItemFactory(
         attachments: List<AttachmentDraft>,
         source: String,
         status: String = InboxStatus.QUEUED,
+        textOrigin: String? = InboxTextOrigin.AUTHORED,
     ): InboxItemEntity {
         val normalizedText = text?.takeIf { it.isNotBlank() }
         require(normalizedText != null || attachments.isNotEmpty()) {
             "Нужно добавить текст, голос или файл"
         }
+        val origin = textOrigin.takeIf { normalizedText != null }
+        if (origin == InboxTextOrigin.TRANSCRIPT) {
+            require(attachments.any { it.mimeType.orEmpty().startsWith("audio/", ignoreCase = true) }) {
+                "Расшифровка должна иметь аудиооригинал"
+            }
+        }
         val timestamp = now()
         return InboxItemEntity(
             id = newId(),
-            type = determineType(normalizedText, attachments),
+            type = determineType(normalizedText.takeUnless { origin == InboxTextOrigin.TRANSCRIPT }, attachments),
             text = normalizedText,
             createdAt = timestamp,
             updatedAt = timestamp,
@@ -28,6 +35,7 @@ class InboxItemFactory(
             retryCount = 0,
             lastError = null,
             remoteId = null,
+            textOrigin = origin,
         )
     }
 

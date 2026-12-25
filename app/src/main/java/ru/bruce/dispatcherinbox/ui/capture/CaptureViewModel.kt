@@ -53,6 +53,13 @@ data class CaptureUiState(
     val recentItems: List<InboxItemWithAttachments> = emptyList(),
 )
 
+/** Переход публикуется до остановки рекордера: в каждом кадре после отмены уровень уже нулевой. */
+internal fun CaptureUiState.cancelingRecording() = copy(
+    isRecording = false, isBusy = true, measuredAtMs = 0, recordingSeconds = 0,
+    recordingAmplitude = 0f, recordingLevels = RecordingLevelMeter.emptyHistory(),
+    statusMessage = "Отменяем текущую запись…", isError = false,
+)
+
 internal class CaptureSession(
     private val application: Application,
     private val repository: InboxRepository,
@@ -85,9 +92,10 @@ internal class CaptureSession(
 
     init { restoreDraft() }
 
-    private fun persistDraft(handoffRequested: Boolean = false): Boolean = runCatching {
+    private fun persistDraft(handoffRequested: Boolean = false, recordedVoiceId: String? = null): Boolean = runCatching {
         val json = org.json.JSONObject().put("captureId", captureId).put("text", localState.value.text)
             .put("rawVoicePath", rawVoicePath).put("handoffRequested", handoffRequested)
+        recordedVoiceId?.let { json.put("recordedVoiceId", it) }
         writingScreen?.let { json.put("writingScreen", it) }
         json.put("attachments", org.json.JSONArray().apply { localState.value.attachments.forEach { d ->
             put(org.json.JSONObject().put("id", d.id).put("path", d.localPath).put("name", d.originalName)
@@ -118,6 +126,13 @@ internal class CaptureSession(
             if (path != null && drafts.none { it.localPath == path }) {
                 val file = java.io.File(path)
                 if (file.exists()) drafts += AttachmentDraft(localPath = path, mimeType = "audio/mp4", originalName = file.name, sizeBytes = file.length(), checksum = null)
+            }
+            // Пустой журнал старой версии оставался после удаления последнего файла.
+            // Это не восстановленный черновик. Не трогаем незавершённую передачу или аудио.
+            if (drafts.isEmpty() && path == null && json.optString("text").isEmpty() &&
+                !json.optBoolean("handoffRequested") && json.optString("writingScreen").isBlank()) {
+                journal.delete()
+                return
             }
             val failedHandoff = java.io.File(application.filesDir, "capture-save-failed-$captureId").exists()
             val pendingHandoff = json.optBoolean("handoffRequested", false) && !failedHandoff
@@ -377,7 +392,9 @@ internal class CaptureSession(
                 fileSelection?.await()
                 attachmentImportJob?.join()
                 check(!attachmentImportFailed) { "Аудио сохранено в черновике. Не все выбранные файлы добавлены: повторите выбор файла или сохраните доступный состав" }
-                check(persistDraft(handoffRequested = true)) { "Не удалось закрепить передачу записи. Черновик оставлен открытым" }
+                check(persistDraft(handoffRequested = true, recordedVoiceId = voice.id)) {
+                    "Не удалось закрепить передачу записи. Черновик оставлен открытым"
+                }
                 val id = captureId
                 withContext(Dispatchers.IO) {
                     CaptureOutbox.seal(application, source, id)
@@ -420,7 +437,7 @@ internal class CaptureSession(
         amplitudeJob?.cancel()
         levelMeter.reset()
         stopping = true
-        localState.value = localState.value.copy(isRecording = false, isBusy = true, statusMessage = "Отменяем текущую запись…", isError = false)
+        localState.value = localState.value.cancelingRecording()
         sessionScope.launch {
             try {
                 withContext(Dispatchers.IO) { recorder.cancel() }

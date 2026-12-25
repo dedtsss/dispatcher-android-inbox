@@ -3,6 +3,9 @@ package ru.bruce.dispatcherinbox
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.unit.dp
 import ru.bruce.dispatcherinbox.data.InboxSource
 import ru.bruce.dispatcherinbox.ui.capture.CaptureScreen
 import ru.bruce.dispatcherinbox.ui.capture.CaptureViewModel
@@ -10,8 +13,8 @@ import ru.bruce.dispatcherinbox.ui.theme.DispatcherInboxTheme
 
 /** Только debug: управляемый пик для UI-проверки. Аудио по-прежнему пишет настоящий MediaRecorder. */
 class LevelMeterTestActivity : ComponentActivity() {
-    var testPeak: Int = 0
-    val measuredPeaks = mutableListOf<Int>()
+    @Volatile var testPeak: Int = 0
+    val measuredPeaks = java.util.concurrent.CopyOnWriteArrayList<Int>()
     lateinit var model: CaptureViewModel
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -26,7 +29,9 @@ class LevelMeterTestActivity : ComponentActivity() {
         setContent {
             DispatcherInboxTheme {
                 androidx.compose.material3.Surface {
-                    CaptureScreen(model, forceVoiceStart = false, onClose = ::finish)
+                    val compact = intent.getBooleanExtra("compact", false)
+                    CaptureScreen(model, forceVoiceStart = false, onClose = ::finish, compact = compact,
+                        modifier = if (compact) Modifier.heightIn(max = 480.dp) else Modifier)
                 }
             }
         }

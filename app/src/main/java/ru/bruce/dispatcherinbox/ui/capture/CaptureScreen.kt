@@ -39,7 +39,7 @@ import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -97,6 +97,7 @@ import androidx.lifecycle.repeatOnLifecycle
 import ru.bruce.dispatcherinbox.data.AttachmentDraft
 import ru.bruce.dispatcherinbox.data.InboxItemWithAttachments
 import ru.bruce.dispatcherinbox.data.InboxStatus
+import ru.bruce.dispatcherinbox.ui.voiceOrMixedEntryLabel
 import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
@@ -146,7 +147,7 @@ fun CaptureScreen(
         if (!requestedAutoStart && state.defaultOpenMode != null && state.assistantOpenMode != null) {
             requestedAutoStart = true
             val mode = CaptureEntryPolicy.mode(compact, state.defaultOpenMode!!, state.assistantOpenMode!!, forceVoiceStart)
-            textExpanded = mode == "text" && compact && !state.isRecording
+            textExpanded = mode == "text" && !state.isRecording && state.attachments.isEmpty()
             if (state.failedSaves.isEmpty() && CaptureEntryPolicy.autoRecord(compact, mode, state.autoStartAssistantRecording, forceVoiceStart)) startWithPermission()
         }
     }
@@ -160,6 +161,9 @@ fun CaptureScreen(
     }
     val lifecycleOwner = androidx.lifecycle.compose.LocalLifecycleOwner.current
     val confirmed = state.handedOff || state.localCommitted
+    LaunchedEffect(confirmed) {
+        if (confirmed) { textExpanded = false; keyboard?.hide() }
+    }
     LaunchedEffect(compact, lifecycleOwner, confirmed) {
         if (compact && confirmed) lifecycleOwner.lifecycle.repeatOnLifecycle(androidx.lifecycle.Lifecycle.State.STARTED) {
             // Сохраняем видимый индикатор после отрисовки, а не только с момента
@@ -170,7 +174,14 @@ fun CaptureScreen(
     }
 
     val editing = textExpanded || state.text.isNotEmpty() || state.attachments.isNotEmpty()
-    val compactSaveFooter = compact && editing && !confirmed
+    val editorFooter = editing && !(compact && confirmed)
+    val recordingAction = {
+        if (state.isRecording) viewModel.stopRecordingAndSave() else {
+            keyboard?.hide()
+            startWithPermission()
+        }
+    }
+    val canEdit = !state.isBusy && !(compact && confirmed)
     val scroll = rememberScrollState()
     // Показываем последний снимок вверху, не оставляем его за голосовой панелью
     // и полем текста. Другие вложения остаются в стандартном списке.
@@ -189,12 +200,12 @@ fun CaptureScreen(
             .then(when {
                 // Сначала измеряется нижняя кнопка, а прокручиваемая часть
                 // занимает остаток высоты после клавиатуры и системных отступов.
-                compactSaveFooter -> Modifier.weight(1f, fill = false)
+                editorFooter -> Modifier.weight(1f, fill = !compact)
                 compact -> Modifier.wrapContentHeight()
                 else -> Modifier.fillMaxSize()
             })
             .verticalScroll(scroll)
-            .then(if (compact) Modifier else Modifier.heightIn(min = availableHeight))
+            .then(if (compact || editorFooter) Modifier else Modifier.heightIn(min = availableHeight))
             .padding(horizontal = if (compact) 18.dp else 20.dp, vertical = 14.dp),
     ) {
         Box(Modifier.fillMaxWidth().height(if (compact) 56.dp else if (shortScreen) 48.dp else 64.dp), contentAlignment = if (compact) Alignment.Center else Alignment.CenterStart) {
@@ -212,17 +223,17 @@ fun CaptureScreen(
         }
         leadingScreenshot?.let { screenshot ->
             key(screenshot.id) {
-                AttachmentCard(screenshot, onRemove = { viewModel.removeAttachment(screenshot) },
+                AttachmentCard(screenshot, state.attachments.indexOf(screenshot) + 1, state.attachments.size, canEdit, onRemove = { viewModel.removeAttachment(screenshot) },
                     modifier = Modifier.fillMaxWidth().padding(bottom = 6.dp))
                 // Последний снимок и повторное действие видны вместе даже при низкой шторке.
                 onScreenshot?.let { ScreenshotAction(it, enabled = !state.isBusy && !confirmed) }
             }
         }
         if (!compact && !editing) Spacer(Modifier.weight(1f))
-        if (compact && (!textExpanded || state.isRecording || state.isBusy || confirmed)) {
+        if (compact && !editorFooter) {
             VoiceControl(state, true, viewModel.canRecordAgainAfterCommit, onClick = { if (state.isRecording) viewModel.stopRecordingAndSave() else startWithPermission() })
         }
-        if (!compact && (!editing || state.isRecording)) FullscreenVoiceControl(
+        if (!compact && !editorFooter) FullscreenVoiceControl(
             state, shortScreen = shortScreen, onClick = { if (state.isRecording) viewModel.stopRecordingAndSave() else startWithPermission() },
         )
         if (compact) {
@@ -233,8 +244,8 @@ fun CaptureScreen(
                     else -> state.statusMessage.orEmpty()
                 }
                 val messageAlpha by animateFloatAsState(if (message.isBlank()) 0f else 1f, tween(180), label = "capture-status-fade")
-                if (state.isRecording) Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                    OutlinedButton(onClick = viewModel::cancelRecording) { Text("Отменить запись") }
+                if (state.isRecording && !editorFooter) Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    OutlinedButton(colors = ButtonDefaults.outlinedButtonColors(contentColor = ru.bruce.dispatcherinbox.ui.theme.CaptureAccent), onClick = viewModel::cancelRecording) { Text("Отменить запись") }
                     if (state.isError) Text(message, color = MaterialTheme.colorScheme.error)
                 }
                 else Text(message, modifier = Modifier.alpha(messageAlpha), style = MaterialTheme.typography.bodyMedium,
@@ -245,14 +256,14 @@ fun CaptureScreen(
         // Полноэкранная форма не закрывается после локального сохранения: повтор нужен и после него.
         if ((!compact || !confirmed) && !state.isRecording) state.failedSaves.firstOrNull()?.let { id ->
             Text("Не удалось закончить обработку диктовки. Можно повторить сохранение.", color = MaterialTheme.colorScheme.error)
-            OutlinedButton(onClick = { viewModel.retryFailedSave(id) }, enabled = !state.isBusy) { Text("Повторить сохранение диктовки") }
+            OutlinedButton(colors = ButtonDefaults.outlinedButtonColors(contentColor = ru.bruce.dispatcherinbox.ui.theme.CaptureAccent), onClick = { viewModel.retryFailedSave(id) }, enabled = !state.isBusy) { Text("Повторить сохранение диктовки") }
         }
-        if (!compact && state.isRecording) OutlinedButton(onClick = viewModel::cancelRecording, modifier = Modifier.fillMaxWidth().padding(top = 8.dp)) { Text("Отменить запись") }
+        if (!compact && state.isRecording && !editorFooter) OutlinedButton(colors = ButtonDefaults.outlinedButtonColors(contentColor = ru.bruce.dispatcherinbox.ui.theme.CaptureAccent), onClick = viewModel::cancelRecording, modifier = Modifier.fillMaxWidth().padding(top = 8.dp)) { Text("Отменить запись") }
         if (!compact && !editing) Spacer(Modifier.height(if (shortScreen) 8.dp else 32.dp))
         if (compact) {
         Row(Modifier.fillMaxWidth().padding(vertical = 8.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             OutlinedButton(colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.onSurface), onClick = { textExpanded = !textExpanded }, enabled = !state.isBusy && (!compact || !confirmed),
-                modifier = Modifier.weight(1f)) { Icon(if (compact && textExpanded) Icons.Default.Mic else Icons.Default.Keyboard, null, Modifier.size(18.dp)); Spacer(Modifier.width(6.dp)); Text(if (compact && textExpanded) "Голос" else "Текст") }
+                modifier = Modifier.weight(1f)) { Icon(Icons.Default.Keyboard, null, Modifier.size(18.dp)); Spacer(Modifier.width(6.dp)); Text(if (textExpanded) "Скрыть" else "Текст") }
             OutlinedButton(colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.onSurface), onClick = { viewModel.beginFileSelection(); filePicker.launch("*/*") }, enabled = !state.isBusy && (!compact || !confirmed),
                 modifier = Modifier.weight(1f)) { Icon(Icons.Default.AttachFile, null, Modifier.size(18.dp)); Spacer(Modifier.width(6.dp)); Text("Файл") }
         }
@@ -269,12 +280,13 @@ fun CaptureScreen(
                 shape = RoundedCornerShape(20.dp),
                 border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
                 onClick = { textExpanded = !textExpanded }, enabled = !state.isBusy && (!compact || !confirmed),
+                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
                 modifier = Modifier.weight(1f).heightIn(min = 64.dp)
                     .semantics { contentDescription = if (textExpanded) "Свернуть поле текста" else "Добавить текст" },
             ) {
                 Icon(Icons.Default.Description, null, Modifier.size(24.dp))
                 Spacer(Modifier.width(10.dp))
-                Text("Текст", style = MaterialTheme.typography.titleMedium)
+                Text(if (textExpanded) "Скрыть" else "Текст", style = MaterialTheme.typography.titleMedium)
             }
             OutlinedButton(
                 colors = ButtonDefaults.outlinedButtonColors(
@@ -284,6 +296,7 @@ fun CaptureScreen(
                 shape = RoundedCornerShape(20.dp),
                 border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
                 onClick = { viewModel.beginFileSelection(); filePicker.launch("*/*") }, enabled = !state.isBusy && (!compact || !confirmed),
+                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
                 modifier = Modifier.weight(1f).heightIn(min = 64.dp),
             ) {
                 Icon(Icons.Default.FolderOpen, null, Modifier.size(24.dp))
@@ -292,7 +305,7 @@ fun CaptureScreen(
             }
         }
         }
-        if (textExpanded || state.text.isNotEmpty()) {
+        if (textExpanded) {
             OutlinedTextField(
                 colors = androidx.compose.material3.OutlinedTextFieldDefaults.colors(
                     focusedBorderColor = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -304,7 +317,7 @@ fun CaptureScreen(
                 label = { Text("Что записать?") },
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(if (compact) 112.dp else 180.dp)
+                    .heightIn(min = if (compact) 84.dp else 108.dp, max = if (compact) 144.dp else 180.dp)
                     .focusRequester(focusRequester)
                     .semantics { contentDescription = "Поле текста" },
                 shape = RoundedCornerShape(20.dp),
@@ -312,35 +325,41 @@ fun CaptureScreen(
 
         }
 
-        if (otherAttachments.isNotEmpty()) {
-            Text(
-                "Готово к сохранению",
-                style = MaterialTheme.typography.labelLarge,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.padding(top = 12.dp, bottom = 7.dp),
-            )
-            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                items(otherAttachments, key = { it.id }) { draft ->
-                    AttachmentCard(draft = draft, onRemove = { viewModel.removeAttachment(draft) })
-                }
-            }
+        if (!textExpanded && state.text.isNotBlank()) {
+            Text("Текст: ${state.text}", maxLines = 2, overflow = TextOverflow.Ellipsis,
+                style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+        if (state.attachments.isNotEmpty()) {
+            DraftAttachments(state.attachments, otherAttachments, canEdit, viewModel::removeAttachment)
         }
 
         if (!compact) state.statusMessage?.let { message ->
             Text(message, modifier = Modifier.padding(vertical = 8.dp),
                 color = if (state.isError) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant)
         }
-        if (editing && !compact) {
-            Spacer(Modifier.height(10.dp))
-            CaptureSaveAction(state, viewModel::save)
-        }
-
         if (!compact && !editing) Spacer(Modifier.weight(1f))
         Spacer(Modifier.height(if (compact) 18.dp else 8.dp))
     }
-    if (compactSaveFooter) {
-        CaptureSaveAction(state, viewModel::save,
-            modifier = Modifier.padding(start = 18.dp, end = 18.dp, top = 6.dp, bottom = 10.dp).heightIn(min = 48.dp))
+    if (editorFooter) {
+        // Одна неподвижная строка над клавиатурой: количество вложений и раскрытие текста
+        // не отбирают у человека возможность начать диктовку, остановить её или отменить.
+        if (state.isRecording) RecordingLevelIndicator(state.measuredAtMs, state.recordingAmplitude, true,
+            ru.bruce.dispatcherinbox.ui.theme.CaptureAccent, Modifier.align(Alignment.CenterHorizontally).width(120.dp).height(24.dp))
+        Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+            OutlinedButton(colors = ButtonDefaults.outlinedButtonColors(contentColor = ru.bruce.dispatcherinbox.ui.theme.CaptureAccent), onClick = recordingAction, enabled = !state.isBusy || state.isRecording,
+                modifier = Modifier.weight(1f).heightIn(min = 48.dp)
+                    .semantics { contentDescription = if (state.isRecording) "Остановить и сохранить" else "Начать запись" },
+                contentPadding = PaddingValues(horizontal = 6.dp, vertical = 6.dp)) {
+                Icon(if (state.isRecording) Icons.Default.Stop else Icons.Default.Mic, null, Modifier.size(20.dp))
+                Spacer(Modifier.width(4.dp))
+                Text(if (state.isRecording) "Стоп · %02d:%02d".format(state.recordingSeconds / 60, state.recordingSeconds % 60) else "Голос")
+            }
+            if (state.isRecording) OutlinedButton(colors = ButtonDefaults.outlinedButtonColors(contentColor = ru.bruce.dispatcherinbox.ui.theme.CaptureAccent), onClick = viewModel::cancelRecording,
+                modifier = Modifier.weight(1f).heightIn(min = 48.dp),
+                contentPadding = PaddingValues(horizontal = 6.dp)) { Text("Отменить запись") }
+            else CaptureSaveAction(state, viewModel::save, modifier = Modifier.weight(1f).heightIn(min = 48.dp))
+        }
     }
     }
     if (compact) {
@@ -361,7 +380,7 @@ private fun CaptureSaveAction(state: CaptureUiState, onSave: () -> Unit, modifie
         enabled = !state.isBusy && !state.isRecording &&
             (state.text.isNotBlank() || state.attachments.isNotEmpty()),
         modifier = modifier.fillMaxWidth(),
-        contentPadding = ButtonDefaults.ContentPadding,
+        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp),
     ) {
         Text(if (state.isBusy) "Сохраняем…" else if (state.isError) "Повторить сохранение" else "Сохранить")
     }
@@ -373,6 +392,7 @@ internal const val ASSISTANT_SCREEN_CAPTURE_ACTION = "catching_assistant_screen_
 @Composable
 private fun ScreenshotAction(onClick: () -> Unit, enabled: Boolean) {
     OutlinedButton(
+        colors = ButtonDefaults.outlinedButtonColors(contentColor = ru.bruce.dispatcherinbox.ui.theme.CaptureAccent),
         onClick = onClick,
         enabled = enabled,
         modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)
@@ -468,7 +488,7 @@ private fun VoiceControl(state: CaptureUiState, compact: Boolean, canRecordAgain
         Text(if (state.isRecording) "%02d:%02d".format(state.recordingSeconds / 60, state.recordingSeconds % 60) else "Голос",
             style = MaterialTheme.typography.titleMedium)
         RecordingLevelIndicator(state.measuredAtMs, amplitude, state.isRecording, primary,
-            Modifier.fillMaxWidth(0.94f).height(60.dp), barWidth = 3.dp)
+            Modifier.width(120.dp).height(24.dp), barWidth = 2.dp)
 
     }
 }
@@ -476,77 +496,106 @@ private fun VoiceControl(state: CaptureUiState, compact: Boolean, canRecordAgain
 private val AttachmentDraft.isCapturedScreenshot: Boolean
     get() = mimeType == "image/png" && originalName == "Снимок-экрана.png"
 
+/** Несколько первых файлов сразу видны; весь комплект доступен без горизонтальных жестов. */
 @Composable
-private fun AttachmentCard(draft: AttachmentDraft, onRemove: () -> Unit, modifier: Modifier = Modifier.width(292.dp)) {
-    Card(
-        modifier = modifier,
-        shape = RoundedCornerShape(16.dp),
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
-    ) {
-        Row(
-            modifier = Modifier.padding(start = 13.dp, top = 10.dp, bottom = 10.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            val thumb by androidx.compose.runtime.produceState<android.graphics.Bitmap?>(null, draft.id) {
-                if (draft.isCapturedScreenshot) value =
-                    kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-                        val opts = android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds = true }
-                        android.graphics.BitmapFactory.decodeFile(draft.localPath, opts)
-                        var sample = 1
-                        while (maxOf(opts.outWidth, opts.outHeight) / sample > 240) sample *= 2
-                        opts.inJustDecodeBounds = false; opts.inSampleSize = sample
-                        android.graphics.BitmapFactory.decodeFile(draft.localPath, opts)
-                    }
-            }
-            val preview = thumb
-            if (draft.isCapturedScreenshot) {
-                androidx.compose.runtime.LaunchedEffect(preview) {
-                    if (ru.bruce.dispatcherinbox.BuildConfig.DEBUG && preview != null) {
-                        android.util.Log.i("CatchingProjection", "ui_thumbnail_decoded")
-                    }
+private fun DraftAttachments(all: List<AttachmentDraft>, inline: List<AttachmentDraft>, enabled: Boolean,
+    onRemove: (AttachmentDraft) -> Unit) {
+    var showAll by rememberSaveable { mutableStateOf(false) }
+    val positions = remember(all) { all.mapIndexed { i, file -> file.id to i + 1 }.toMap() }
+    val summary = remember(all) { all.groupingBy { attachmentTypeLabel(it.mimeType).substringBefore(" ·") }
+        .eachCount().entries.joinToString(" · ") { (type, count) -> "$type: $count" } }
+    Text("Вложения: ${all.size}", style = MaterialTheme.typography.titleSmall,
+        modifier = Modifier.padding(top = 12.dp))
+    Text(summary, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+    inline.take(3).forEach { file -> key(file.id) {
+        AttachmentCard(file, positions.getValue(file.id), all.size, enabled, { onRemove(file) },
+            Modifier.fillMaxWidth().padding(top = 6.dp))
+    } }
+    if (all.size > 3) OutlinedButton(colors = ButtonDefaults.outlinedButtonColors(contentColor = ru.bruce.dispatcherinbox.ui.theme.CaptureAccent), onClick = { showAll = true },
+        modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) {
+        Text("Все вложения (${all.size})")
+    }
+    if (showAll) androidx.compose.material3.AlertDialog(
+        onDismissRequest = { showAll = false },
+        title = { Text("Вложения: ${all.size}") },
+        text = {
+            LazyColumn(Modifier.fillMaxWidth().heightIn(max = 440.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                items(all, key = { it.id }) { file ->
+                    AttachmentCard(file, positions.getValue(file.id), all.size, enabled, { onRemove(file) }, fullDetails = true)
                 }
             }
-            if (preview != null) Box(
-                Modifier.size(64.dp).semantics {
-                    contentDescription = "Предпросмотр снимка"
-                    role = androidx.compose.ui.semantics.Role.Image
-                },
-            ) {
-                Image(preview.asImageBitmap(), contentDescription = null, modifier = Modifier.fillMaxSize())
-            } else Icon(
-                attachmentIcon(draft.mimeType),
-                contentDescription = null,
-                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.size(28.dp),
-            )
-            Column(
-                modifier = Modifier
-                    .weight(1f)
-                    .padding(horizontal = 10.dp),
-            ) {
-                Text(
-                    draft.originalName ?: "Вложение",
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    style = MaterialTheme.typography.bodyMedium,
-                    fontWeight = FontWeight.Medium,
-                )
-                Text(
-                    "${attachmentTypeLabel(draft.mimeType)} · ${formatSize(draft.sizeBytes)}",
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
+        },
+        confirmButton = { androidx.compose.material3.TextButton(colors = ButtonDefaults.textButtonColors(contentColor = ru.bruce.dispatcherinbox.ui.theme.CaptureAccent), onClick = { showAll = false }) { Text("Закрыть список") } },
+    )
+}
+
+@Composable
+private fun AttachmentCard(draft: AttachmentDraft, position: Int, total: Int, enabled: Boolean,
+    onRemove: () -> Unit, modifier: Modifier = Modifier.fillMaxWidth(), fullDetails: Boolean = false) {
+    Card(modifier = modifier, shape = RoundedCornerShape(16.dp),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant)) {
+        Row(modifier = Modifier.fillMaxWidth().padding(start = 8.dp, top = 6.dp, bottom = 6.dp),
+            verticalAlignment = Alignment.CenterVertically) {
+            val thumb by androidx.compose.runtime.produceState<android.graphics.Bitmap?>(null, draft.id, draft.localPath) {
+                value = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { attachmentThumbnail(draft) }
             }
-            IconButton(
-                onClick = onRemove,
-                modifier = Modifier.size(48.dp).semantics { contentDescription = "Убрать вложение" },
-            ) {
+            val preview = thumb
+            if (draft.isCapturedScreenshot) LaunchedEffect(preview) {
+                if (ru.bruce.dispatcherinbox.BuildConfig.DEBUG && preview != null)
+                    android.util.Log.i("CatchingProjection", "ui_thumbnail_decoded")
+            }
+            Box(Modifier.size(if (draft.isCapturedScreenshot) 64.dp else 48.dp),
+                contentAlignment = Alignment.Center) {
+                if (preview != null) Image(preview.asImageBitmap(),
+                    contentDescription = if (draft.isCapturedScreenshot) "Предпросмотр снимка" else "Предпросмотр вложения $position",
+                    contentScale = androidx.compose.ui.layout.ContentScale.Fit, modifier = Modifier.fillMaxSize())
+                else Icon(attachmentIcon(draft.mimeType), null, Modifier.size(28.dp),
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+            Column(Modifier.weight(1f).padding(horizontal = 8.dp)) {
+                Text("$position/$total · ${draft.originalName ?: "Вложение"}", maxLines = if (fullDetails) Int.MAX_VALUE else 2,
+                    overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
+                Text("${attachmentTypeLabel(draft.mimeType)} · ${formatSize(draft.sizeBytes).replace(' ', '\u00A0')}",
+                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+            IconButton(onClick = onRemove, enabled = enabled,
+                modifier = Modifier.size(48.dp).semantics { contentDescription = "Убрать вложение $position: ${draft.originalName ?: "файл"}" }) {
                 Icon(Icons.Default.Close, contentDescription = null)
             }
         }
     }
+}
+
+/** Читаем маленькое изображение, а не оригинал в полном разрешении; файлы не меняются. */
+private fun attachmentThumbnail(draft: AttachmentDraft): android.graphics.Bitmap? {
+    val mime = draft.mimeType.orEmpty()
+    val file = java.io.File(draft.localPath)
+    if (!file.isFile || (!mime.startsWith("image/") && !mime.startsWith("video/"))) return null
+    return try {
+        if (mime.startsWith("video/")) {
+            if (android.os.Build.VERSION.SDK_INT < 27) return null
+            val media = android.media.MediaMetadataRetriever()
+            try {
+                media.setDataSource(file.path)
+                media.getScaledFrameAtTime(-1, android.media.MediaMetadataRetriever.OPTION_CLOSEST_SYNC, 128, 128)
+            } finally { media.release() }
+        } else if (android.os.Build.VERSION.SDK_INT >= 28) {
+            android.graphics.ImageDecoder.decodeBitmap(android.graphics.ImageDecoder.createSource(file)) { decoder, info, _ ->
+                val max = maxOf(info.size.width, info.size.height)
+                val ratio = minOf(1f, 160f / max.coerceAtLeast(1))
+                decoder.setTargetSize((info.size.width * ratio).toInt().coerceAtLeast(1),
+                    (info.size.height * ratio).toInt().coerceAtLeast(1))
+            }
+        } else {
+            val opts = android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            android.graphics.BitmapFactory.decodeFile(file.path, opts)
+            var sample = 1
+            while (maxOf(opts.outWidth, opts.outHeight) / sample > 160) sample *= 2
+            opts.inJustDecodeBounds = false; opts.inSampleSize = sample
+            android.graphics.BitmapFactory.decodeFile(file.path, opts)
+        }
+    } catch (_: Exception) { null } // Повреждённый или неподдерживаемый формат: значок типа вместо превью.
 }
 
 @Composable
@@ -671,7 +720,7 @@ private fun recentSummary(entry: InboxItemWithAttachments): String {
 }
 
 private fun recentTypeLabel(entry: InboxItemWithAttachments): String {
-    if (!entry.item.text.isNullOrBlank() && entry.attachments.isNotEmpty()) return "Текст и файлы"
+    voiceOrMixedEntryLabel(entry)?.let { return it }
     if (entry.attachments.isNotEmpty()) return attachmentTypeLabel(entry.attachments.first().mimeType)
     return "Текст"
 }

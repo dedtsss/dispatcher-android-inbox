@@ -37,7 +37,7 @@ class CaptureIntegrationTest {
         // CI отключает Wi-Fi и мобильные данные до запуска этого теста.
         assertNull((context.getSystemService(android.net.ConnectivityManager::class.java)).activeNetwork)
         container.settingsRepository.setAutoSync(true)
-        container.settingsRepository.setDefaultOpenMode("text")
+        container.settingsRepository.setDefaultOpenMode("voice")
         val text = "  Offline оригинал\n"
         val savedText = container.inboxRepository.save(text, emptyList())
         assertEquals(text, container.dao.getById(savedText.id)!!.item.text)
@@ -146,7 +146,7 @@ class CaptureIntegrationTest {
         container.dao.updateStatus(savedText.id, InboxStatus.SYNCING, System.currentTimeMillis(), null)
         container.dao.putDriveId(DriveCheckpoint("test/account/item", "reserved-id"))
         val reopened = Room.databaseBuilder(context, InboxDatabase::class.java, "dispatcher-inbox.db")
-            .addMigrations(InboxDatabase.MIGRATION_1_3, InboxDatabase.MIGRATION_2_3, InboxDatabase.MIGRATION_3_4).build()
+            .addMigrations(InboxDatabase.MIGRATION_1_3, InboxDatabase.MIGRATION_2_3, InboxDatabase.MIGRATION_3_4, InboxDatabase.MIGRATION_4_5, InboxDatabase.MIGRATION_5_6).build()
         reopened.inboxDao().recoverInterruptedSyncs("Проверка восстановления")
         assertEquals(InboxStatus.ERROR, reopened.inboxDao().getById(savedText.id)!!.item.status)
         assertEquals("reserved-id", reopened.inboxDao().driveId("test/account/item"))
@@ -156,11 +156,13 @@ class CaptureIntegrationTest {
         ActivityScenario.launch(MainActivity::class.java).use {
             assertTrue(device.wait(Until.hasObject(By.text("Очередь")), 10000))
             device.findObject(By.text("Очередь")).click()
-            assertTrue(device.wait(Until.hasObject(By.text("На телефоне · Ждёт Drive")), 5000))
+            assertTrue(device.wait(Until.hasObject(By.descContains("На телефоне · Ждёт Drive")), 5000))
             assertFalse(device.hasObject(By.text("Повторить")))
             screenshot("04-offline-queue")
             device.findObject(By.text("Настройки")).click()
-            assertTrue(device.wait(Until.hasObject(By.text("Google Drive")), 5000))
+            assertTrue(device.wait(Until.hasObject(By.text("Параметры Catching")), 5000))
+            val settingsScroll = androidx.test.uiautomator.UiScrollable(androidx.test.uiautomator.UiSelector().scrollable(true))
+            assertTrue(settingsScroll.scrollIntoView(androidx.test.uiautomator.UiSelector().text("Google Drive")))
             screenshot("05-settings")
         }
 

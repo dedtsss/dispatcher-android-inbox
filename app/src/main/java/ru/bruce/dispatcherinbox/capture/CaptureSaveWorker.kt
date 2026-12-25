@@ -12,6 +12,7 @@ import kotlinx.coroutines.flow.first
 import ru.bruce.dispatcherinbox.DispatcherApplication
 import ru.bruce.dispatcherinbox.data.AttachmentDraft
 import ru.bruce.dispatcherinbox.data.DurableFiles
+import ru.bruce.dispatcherinbox.data.InboxTextOrigin
 
 /** Переносит принятый оригинал в локальную базу и существующую очередь отправки. */
 class CaptureSaveWorker(context: Context, params: WorkerParameters) : CoroutineWorker(context, params) {
@@ -20,28 +21,32 @@ class CaptureSaveWorker(context: Context, params: WorkerParameters) : CoroutineW
         val captureId = inputData.getString(KEY_CAPTURE_ID) ?: return Result.failure()
         if (source !in setOf(ru.bruce.dispatcherinbox.data.InboxSource.ASSISTANT, ru.bruce.dispatcherinbox.data.InboxSource.MANUAL)) return Result.failure()
         val journal = CaptureOutbox.pending(applicationContext, source, captureId)
+        var stage = "context"
         return try {
             val container = (applicationContext as DispatcherApplication).container
             // После commit процесс мог погибнуть до удаления задания или до постановки отправки.
+            stage = "check-commit"
             if (container.dao.getById(captureId) != null) {
+                stage = "schedule-after-commit"
                 CaptureSaveProbe.beforeScheduling(captureId)
                 container.syncScheduler.scheduleAfterCapture()
                 journal.delete()
                 CaptureOutbox.clearFailure(applicationContext, captureId)
                 return Result.success()
             }
+            stage = "read-outbox"
             val json = CaptureOutbox.read(journal)
             check(json.getString("captureId") == captureId && json.getBoolean("handoffRequested"))
             CaptureSaveProbe.beforeCopy(captureId)
             val attachments = json.getJSONArray("attachments").let { array -> (0 until array.length()).map { i ->
                 array.getJSONObject(i).let { d -> AttachmentDraft(
                     id = d.getString("id"), localPath = d.getString("path"),
-                    mimeType = d.optString("mime").takeIf { it.isNotBlank() },
-                    originalName = d.optString("name").takeIf { it.isNotBlank() },
-                    sizeBytes = d.getLong("size"), checksum = d.optString("checksum").takeIf(String::isNotBlank),
+                    mimeType = d.nonblankString("mime"),
+                    originalName = d.nonblankString("name"),
+                    sizeBytes = d.getLong("size"), checksum = d.nonblankString("checksum"),
                 ) }
             } }
-            val rawVoice = json.optString("rawVoicePath").takeIf { it.isNotBlank() && it != "null" }
+            val rawVoice = json.nonblankString("rawVoicePath")?.takeUnless { it == "null" }
             val drafts = attachments.toMutableList()
             rawVoice?.let { path ->
                 val file = java.io.File(path)
@@ -51,10 +56,13 @@ class CaptureSaveWorker(context: Context, params: WorkerParameters) : CoroutineW
                     sizeBytes = file.length(), checksum = null,
                 )
             }
-            var text = json.optString("text")
-            val voice = drafts.firstOrNull { it.mimeType?.startsWith("audio/") == true }
-            if (text.isBlank() && voice != null) {
-                try {
+            val recordedVoiceId = json.nonblankString("recordedVoiceId")
+            val authoredText = json.nonblankString("text")
+            var transcript = json.nonblankString("transcript")
+            check(authoredText == null || transcript == null) { "В журнале два источника текста" }
+            val voice = selectAudioForRecognition(drafts, recordedVoiceId, rawVoice)
+            if (authoredText == null && transcript == null && voice != null) {
+                val recognized = try {
                     val settings = container.settingsRepository.settings.first()
                     val (provider, key) = container.settingsRepository.transcriptionCredentials(settings.transcriptionProvider)
                     if (key.isNotBlank()) kotlinx.coroutines.withTimeout(45_000) {
@@ -71,18 +79,37 @@ class CaptureSaveWorker(context: Context, params: WorkerParameters) : CoroutineW
                     throw cancelled
                 } catch (_: Exception) {
                     ""
-                }.let { transcript ->
-                    if (transcript.isNotBlank()) {
-                        text = transcript
-                        json.put("text", transcript)
-                        val output = journal.startWrite()
-                        try { output.write(json.toString().toByteArray(Charsets.UTF_8)); journal.finishWrite(output) }
-                        catch (error: Exception) { journal.failWrite(output); throw error }
+                }
+                if (recognized.isNotBlank()) {
+                    // При повторе берем тот же результат, не принимая его за текст из редактора.
+                    stage = "persist-transcript"
+                    json.put("transcript", recognized)
+                    val output = journal.startWrite()
+                    try {
+                        output.write(json.toString().toByteArray(Charsets.UTF_8))
+                        output.fd.sync()
+                        journal.finishWrite(output)
+                    } catch (error: Exception) { journal.failWrite(output); throw error }
+                    DurableFiles.syncDirectory(applicationContext.filesDir)
+                    check(CaptureOutbox.read(journal).getString("transcript") == recognized) {
+                        "Расшифровка не закреплена в журнале"
                     }
+                    transcript = recognized
                 }
             }
-            container.inboxRepository.save(text, drafts, source, captureId = captureId, scheduleSync = false)
+            val textOrigin = when {
+                transcript != null -> InboxTextOrigin.TRANSCRIPT
+                authoredText != null && recordedVoiceId != null -> InboxTextOrigin.AUTHORED
+                // Старый исполнитель мог записать расшифровку в поле text: не угадываем.
+                else -> null
+            }
+            stage = "commit"
+            container.inboxRepository.save(
+                authoredText ?: transcript, drafts, source, captureId = captureId,
+                scheduleSync = false, textOrigin = textOrigin,
+            )
             // Локальная база уже владеет оригиналами; не блокируем исполнитель WorkManager.
+            stage = "schedule-after-commit"
             CaptureSaveProbe.beforeScheduling(captureId)
             container.syncScheduler.scheduleAfterCapture()
             journal.delete()
@@ -91,7 +118,7 @@ class CaptureSaveWorker(context: Context, params: WorkerParameters) : CoroutineW
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (error: Exception) {
-            CaptureOutbox.fail(applicationContext, captureId, error)
+            CaptureOutbox.fail(applicationContext, captureId, error, stage)
             runCatching { showFailure(source, captureId) }
             Result.failure()
         }
@@ -149,5 +176,22 @@ class CaptureSaveWorker(context: Context, params: WorkerParameters) : CoroutineW
             WorkManager.getInstance(context)
                 .enqueueUniqueWork(workName(captureId), if (retry) androidx.work.ExistingWorkPolicy.REPLACE else androidx.work.ExistingWorkPolicy.KEEP, request).await()
         }
+    }
+}
+
+private fun org.json.JSONObject.nonblankString(key: String): String? =
+    if (isNull(key)) null else optString(key).takeIf(String::isNotBlank)
+
+internal fun selectAudioForRecognition(
+    drafts: List<AttachmentDraft>,
+    recordedVoiceId: String?,
+    rawVoicePath: String?,
+): AttachmentDraft? {
+    val audio = drafts.filter { it.mimeType.orEmpty().startsWith("audio/", ignoreCase = true) }
+    return when {
+        recordedVoiceId != null -> audio.singleOrNull { it.id == recordedVoiceId }
+        rawVoicePath != null -> audio.singleOrNull { it.localPath == rawVoicePath }
+        // Без явного указания только один оригинал можно распознать без подмены диктовки.
+        else -> audio.singleOrNull()
     }
 }

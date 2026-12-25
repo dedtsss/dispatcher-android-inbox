@@ -174,6 +174,17 @@ class RecordingLifecycleTest {
             scenario.onActivity { model = ViewModelProvider(it)[CaptureViewModel::class.java] }
             device.waitForIdle()
             assertTrue(device.takeScreenshot(File(dir, "lifecycle-idle.png")))
+            val density = context.resources.displayMetrics.density
+            fun compactMeterBounds(): android.graphics.Rect {
+                val meter = checkNotNull(device.wait(Until.findObject(By.desc("Уровень микрофона")), 5000))
+                val bounds = meter.visibleBounds
+                assertTrue("Компактный индикатор шире 122dp: $bounds",
+                    bounds.width() / density in 116f..122f)
+                assertTrue("Компактный индикатор выше 26dp: $bounds",
+                    bounds.height() / density in 22f..26f)
+                return bounds
+            }
+            val idleMeterBounds = compactMeterBounds()
             val idleTop = device.findObject(By.desc("Закрыть ассистент")).visibleBounds.top
             phase("start-request")
             scenario.onActivity { model.startRecording() }
@@ -183,6 +194,9 @@ class RecordingLifecycleTest {
             phase("wait-idle-start")
             device.waitForIdle()
             phase("wait-idle-returned")
+            val recordingMeterBounds = compactMeterBounds()
+            assertEquals("Размер голосовой полосы изменился при старте", idleMeterBounds.width(), recordingMeterBounds.width())
+            assertEquals("Высота голосовой полосы изменилась при старте", idleMeterBounds.height(), recordingMeterBounds.height())
             val recordingTop = device.findObject(By.desc("Закрыть ассистент")).visibleBounds.top
             assertTrue("Высота панели изменилась при старте записи", kotlin.math.abs(idleTop - recordingTop) <= 4)
             assertTrue("Файл недоступен во время записи", device.findObject(By.text("Файл")).isEnabled)

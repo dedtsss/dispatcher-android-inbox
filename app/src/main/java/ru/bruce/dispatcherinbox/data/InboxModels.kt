@@ -18,6 +18,11 @@ object InboxType {
     const val MIXED = "mixed"
 }
 
+object InboxTextOrigin {
+    const val AUTHORED = "authored"
+    const val TRANSCRIPT = "transcript"
+}
+
 object InboxStatus {
     const val DRAFT = "draft"
     const val QUEUED = "queued"
@@ -49,7 +54,12 @@ data class InboxItemEntity(
     val syncedAt: Long? = null,
     val originalsDeletedAt: Long? = null,
     val archivedAt: Long? = null,
+    // У старых записей происхождение неизвестно; их состав не переопределяем.
+    val textOrigin: String? = null,
 )
+
+internal val InboxItemEntity.hasIndependentText: Boolean
+    get() = !text.isNullOrBlank() && textOrigin != InboxTextOrigin.TRANSCRIPT
 
 @Entity(
     tableName = "inbox_attachments",
@@ -71,6 +81,8 @@ data class InboxAttachmentEntity(
     val originalName: String?,
     val sizeBytes: Long,
     val checksum: String?,
+    // У старых оригиналов порядок выбора не записывался.
+    val selectionIndex: Int? = null,
 )
 
 data class InboxItemWithAttachments(

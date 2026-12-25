@@ -180,6 +180,61 @@ class DriveGatewayTest {
         } finally { file.delete() }
     }
 
+    @Test fun `старое аудио с текстом отправляет оба оригинала без изменения классификации`() = runTest {
+        assertAudioAndTextPayload(InboxType.MIXED, null)
+    }
+
+    @Test fun `новая голосовая запись с расшифровкой отправляет исходный note и аудио`() = runTest {
+        assertAudioAndTextPayload(InboxType.VOICE, InboxTextOrigin.TRANSCRIPT)
+    }
+
+    private suspend fun assertAudioAndTextPayload(expectedType: String, textOrigin: String?) {
+        val text = "  Расшифровка\nЮникод: ёжик 🐈\n"
+        val voiceBytes = byteArrayOf(0, -1, 23, 49, 0, 7)
+        val file = File.createTempFile("voice-original", ".m4a").apply { writeBytes(voiceBytes) }
+        try {
+            Server().use { s ->
+                val draft = AttachmentDraft("voice", file.path, "audio/mp4", "voice.m4a", file.length(), null)
+                val storedAttachment = InboxAttachmentEntity(draft.id, "event-1", file.path, draft.mimeType,
+                    draft.originalName, draft.sizeBytes, draft.checksum, selectionIndex = if (textOrigin == null) null else 0)
+                val item = if (textOrigin == null) {
+                    // Существовавшая до миграции запись: не восстанавливаем происхождение текста.
+                    entry(text, listOf(storedAttachment)).item.copy(type = InboxType.MIXED)
+                } else {
+                    InboxItemFactory({ 1700000000000 }, { "event-1" })
+                        .create(text, listOf(draft), InboxSource.ASSISTANT, textOrigin = textOrigin)
+                }
+                val event = InboxItemWithAttachments(item, listOf(storedAttachment))
+                assertEquals(expectedType, event.item.type)
+                assertEquals(textOrigin, event.item.textOrigin)
+                val result = s.gateway.upload(event, settings)
+                assertTrue(result is UploadResult.Success)
+
+                val folderId = checkNotNull(s.ids.saved["$account/event/event-1"])
+                val textId = checkNotNull(s.ids.saved["$account/item/event-1/text"])
+                val voiceId = checkNotNull(s.ids.saved["$account/item/event-1/voice"])
+                assertEquals(UploadResult.Success(folderId), result)
+                assertEquals(setOf(textId, voiceId), s.bytes.keys)
+                assertArrayEquals(text.toByteArray(Charsets.UTF_8), s.bytes[textId])
+                assertArrayEquals(voiceBytes, s.bytes[voiceId])
+                val textMetadata = checkNotNull(s.files[textId])
+                val voiceMetadata = checkNotNull(s.files[voiceId])
+                assertEquals("001_note.txt", textMetadata["name"].asString)
+                assertEquals("002_voice.m4a", voiceMetadata["name"].asString)
+                assertEquals("text/plain", textMetadata["mimeType"].asString)
+                assertEquals("audio/mp4", voiceMetadata["mimeType"].asString)
+                assertEquals(folderId, textMetadata["parents"].asJsonArray[0].asString)
+                assertEquals(folderId, voiceMetadata["parents"].asJsonArray[0].asString)
+                assertEquals(2, s.uploads)
+                assertEquals(UploadResult.Success(folderId), s.gateway.upload(event, settings))
+                assertEquals(2, s.uploads)
+                assertEquals(expectedType, event.item.type)
+                assertEquals(textOrigin, event.item.textOrigin)
+                assertArrayEquals(voiceBytes, file.readBytes())
+            }
+        } finally { file.delete() }
+    }
+
     @Test fun `ошибки авторизации квоты и сети не подтверждают загрузку`() = runTest {
         for (code in listOf(401, 403, 429, 503)) Server().use { s ->
             s.rejectCode = code

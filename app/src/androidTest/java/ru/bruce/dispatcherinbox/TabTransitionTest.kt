@@ -3,6 +3,11 @@ package ru.bruce.dispatcherinbox
 import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsEnabled
+import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.hasSetTextAction
+import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithText
@@ -12,6 +17,16 @@ import org.junit.Test
 
 class TabTransitionTest {
     @get:Rule val compose = createAndroidComposeRule<MainActivity>()
+
+    @Test fun settingsDoNotRestoreUnsavedCredentialDraft() {
+        compose.onNodeWithText("Настройки").performClick()
+        compose.onNodeWithText("Google Drive").performScrollTo().assertIsDisplayed()
+        compose.onNode(hasSetTextAction()).performScrollTo().performTextInput("synthetic-local-draft")
+        val saveKey = "Сохранить ключ на устройстве"
+        compose.onNodeWithText(saveKey).performScrollTo().assertIsEnabled()
+        compose.activityRule.scenario.recreate()
+        compose.onNodeWithText(saveKey).performScrollTo().assertIsNotEnabled()
+    }
 
     @Test fun ordinaryTabsAndBackCompleteWithoutFade() {
         val capture = "Начать запись"

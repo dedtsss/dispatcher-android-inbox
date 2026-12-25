@@ -9,7 +9,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 DATABASE = "ru.bruce.dispatcherinbox.data.InboxDatabase"
 VARIANTS = ("debug", "release")
-VERSIONS = (3, 4, 5)
+VERSIONS = (3, 4, 5, 6)
 
 
 def load_schema(variant: str, version: int) -> dict:
@@ -31,9 +31,9 @@ def load_schema(variant: str, version: int) -> dict:
 def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("--historical-only", action="store_true",
-                        help="проверить только сохранённые v3/v4 до генерации v5 в CI")
+                        help="проверить исторические схемы v3–v5 без текущей v6")
     args = parser.parse_args()
-    versions = (3, 4) if args.historical_only else VERSIONS
+    versions = VERSIONS[:-1] if args.historical_only else VERSIONS
     schemas = {(variant, version): load_schema(variant, version)
                for variant in VARIANTS for version in versions}
     for version in versions:

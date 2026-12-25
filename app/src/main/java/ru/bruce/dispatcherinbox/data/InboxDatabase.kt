@@ -5,7 +5,7 @@ import androidx.room.RoomDatabase
 
 @Database(
     entities = [InboxItemEntity::class, InboxAttachmentEntity::class, ru.bruce.dispatcherinbox.drive.DriveCheckpoint::class],
-    version = 5,
+    version = 6,
     exportSchema = true,
 )
 abstract class InboxDatabase : RoomDatabase() {
@@ -36,6 +36,13 @@ abstract class InboxDatabase : RoomDatabase() {
         val MIGRATION_4_5 = object : androidx.room.migration.Migration(4, 5) {
             override fun migrate(db: androidx.sqlite.db.SupportSQLiteDatabase) {
                 db.execSQL("ALTER TABLE inbox_items ADD COLUMN archivedAt INTEGER")
+            }
+        }
+
+        val MIGRATION_5_6 = object : androidx.room.migration.Migration(5, 6) {
+            override fun migrate(db: androidx.sqlite.db.SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE inbox_items ADD COLUMN textOrigin TEXT")
+                db.execSQL("ALTER TABLE inbox_attachments ADD COLUMN selectionIndex INTEGER")
             }
         }
 

@@ -4,6 +4,39 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class RecordingLevelMeterTest {
+    @org.junit.Test fun cancelClearsLastLoudSampleWithoutTouchingTheDraft() {
+        val attachment = ru.bruce.dispatcherinbox.data.AttachmentDraft("one", "test", "image/png", "one.png", 9, null)
+        val before = CaptureUiState(text = "оставить", attachments = listOf(attachment),
+            isRecording = true, recordingSeconds = 14, measuredAtMs = 4821,
+            recordingAmplitude = .9100792f, recordingLevels = List(32) { .91f })
+        val canceled = before.cancelingRecording()
+        org.junit.Assert.assertFalse(canceled.isRecording)
+        org.junit.Assert.assertTrue(canceled.isBusy)
+        org.junit.Assert.assertEquals(0f, canceled.recordingAmplitude, 0f)
+        org.junit.Assert.assertEquals(RecordingLevelMeter.emptyHistory(), canceled.recordingLevels)
+        org.junit.Assert.assertEquals(0L, canceled.measuredAtMs)
+        org.junit.Assert.assertEquals(0L, canceled.recordingSeconds)
+        org.junit.Assert.assertEquals(before.text, canceled.text)
+        org.junit.Assert.assertEquals(before.attachments, canceled.attachments)
+    }
+
+    @Test fun newestVisibleBarIsExactlyZeroAfterLoudToPauseWithoutErasingHistory() {
+        val meter = RecordingLevelMeter()
+        val ribbon = WaveRibbon()
+        var t = 0L
+        var latest = 0f
+        repeat(16) { step ->
+            val measuredAt = t
+            latest = meter.sample(if (step < 8) 16000 else 0).level
+            repeat(5) { ribbon.frame(t, measuredAt, latest); t += 16 }
+        }
+        assertEquals(0f, latest, 0f)
+        assertEquals(0f, ribbon.height(RecordingLevelMeter.HISTORY_SIZE - 1), 0f)
+        assertTrue("Сохраняется история настоящего громкого сигнала", (0 until 31).any { ribbon.height(it) > 0.5f })
+        ribbon.frame(t, t - 201, 0.9f)
+        assertEquals("Нет нового измерения — нет выдуманного пика", 0f, ribbon.height(31), 0f)
+    }
+
     @Test fun silenceLowMidLoudAndPauseRemainDistinct() {
         val meter = RecordingLevelMeter()
         repeat(8) { assertEquals(0f, meter.sample(0).level, 0f) }

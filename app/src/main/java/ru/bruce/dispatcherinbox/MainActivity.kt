@@ -38,6 +38,7 @@ import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.padding
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.viewmodel.compose.viewModel
+import androidx.navigation.NavHostController
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
@@ -62,7 +63,7 @@ open class MainActivity : ComponentActivity() {
     private val roleRequest = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) {
         val message = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             val roles = getSystemService(RoleManager::class.java)
-            if (roles.isRoleHeld(RoleManager.ROLE_ASSISTANT)) "Catching выбран ассистентом"
+            if (roles?.isRoleHeld(RoleManager.ROLE_ASSISTANT) == true) "Catching выбран ассистентом"
             else "Роль ассистента не назначена"
         } else {
             "Проверьте выбор ассистента в настройках Android"
@@ -108,10 +109,16 @@ open class MainActivity : ComponentActivity() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             val roleManager = getSystemService(RoleManager::class.java)
             when {
-                !roleManager.isRoleAvailable(RoleManager.ROLE_ASSISTANT) -> openAssistantSettings()
+                roleManager?.isRoleAvailable(RoleManager.ROLE_ASSISTANT) != true -> openAssistantSettings()
                 roleManager.isRoleHeld(RoleManager.ROLE_ASSISTANT) ->
                     Toast.makeText(this, "Catching уже выбран ассистентом", Toast.LENGTH_SHORT).show()
-                else -> roleRequest.launch(roleManager.createRequestRoleIntent(RoleManager.ROLE_ASSISTANT))
+                else -> try {
+                    roleRequest.launch(roleManager.createRequestRoleIntent(RoleManager.ROLE_ASSISTANT))
+                } catch (_: ActivityNotFoundException) {
+                    openAssistantSettings()
+                } catch (_: SecurityException) {
+                    openAssistantSettings()
+                }
             }
         } else {
             openAssistantSettings()
@@ -172,9 +179,20 @@ open class MainActivity : ComponentActivity() {
                 return
             } catch (_: ActivityNotFoundException) {
                 // Пробуем следующий штатный экран Android.
+            } catch (_: SecurityException) {
+                // Некоторые прошивки ограничивают открытие конкретного экрана.
             }
         }
         Toast.makeText(this, "Системные настройки недоступны", Toast.LENGTH_SHORT).show()
+    }
+}
+
+private fun NavHostController.openTopLevel(route: String) {
+    if (currentDestination?.route == route) return
+    if (route == "capture" && popBackStack("capture", false)) return
+    navigate(route) {
+        popUpTo("capture")
+        launchSingleTop = true
     }
 }
 
@@ -200,9 +218,7 @@ private fun InboxApp(
 ) {
     val navController = rememberNavController()
     LaunchedEffect(requestedRoute, navigationRequest) {
-        if (requestedRoute.isNotBlank() && navController.currentDestination?.route != requestedRoute) {
-            navController.navigate(requestedRoute) { launchSingleTop = true }
-        }
+        if (requestedRoute.isNotBlank()) navController.openTopLevel(requestedRoute)
     }
     val destinations = listOf(
         Destination("capture", "Записать", Icons.Default.Mic),
@@ -223,21 +239,7 @@ private fun InboxApp(
                             selectedTextColor = ru.bruce.dispatcherinbox.ui.theme.CaptureAccent,
                             indicatorColor = MaterialTheme.colorScheme.primaryContainer,
                         ),
-                        onClick = {
-                            if (currentRoute != destination.route) {
-                                if (destination.route == "capture") {
-                                    // Возврат к живому корневому entry, без восстановления стека другой вкладки.
-                                    if (!navController.popBackStack("capture", false)) {
-                                        navController.navigate("capture") { launchSingleTop = true }
-                                    }
-                                } else {
-                                    navController.navigate(destination.route) {
-                                        popUpTo("capture")
-                                        launchSingleTop = true
-                                    }
-                                }
-                            }
-                        },
+                        onClick = { navController.openTopLevel(destination.route) },
                         icon = { Icon(destination.icon, contentDescription = null) },
                         label = { Text(destination.label) },
                     )

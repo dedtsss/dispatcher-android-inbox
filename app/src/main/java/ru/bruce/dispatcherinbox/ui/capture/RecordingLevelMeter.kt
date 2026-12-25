@@ -60,8 +60,12 @@ internal class WaveRibbon(private val bars: Int = RecordingLevelMeter.HISTORY_SI
     private var envelope = 0.0
     private var head = 0
     private var phase = 0L
+    private var latestMeasured = 0f
 
     fun frame(now: Long, measured: Long, amplitude: Float) {
+        // Сам измеритель уже сглаживает спад до нуля. Крайний правый столбец —
+        // последнее действительное измерение, а не ещё одна сглаженная историческая копия.
+        latestMeasured = if (now - measured in 0..200) amplitude.coerceIn(0f, 1f) else 0f
         if (last < 0 || now - last > 400) {
             slots.fill(0f); envelope = 0.0; phase = 0; last = now
             return
@@ -81,6 +85,7 @@ internal class WaveRibbon(private val bars: Int = RecordingLevelMeter.HISTORY_SI
     }
 
     fun height(index: Int): Float {
+        if (index == bars - 1) return latestMeasured
         val a = (head + index + 1) % slots.size
         val b = (a + 1) % slots.size
         return slots[a] + (slots[b] - slots[a]) * (phase.toFloat() / STEP)
