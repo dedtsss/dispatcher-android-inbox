@@ -420,7 +420,14 @@ internal class CaptureSession(
         amplitudeJob?.cancel()
         levelMeter.reset()
         stopping = true
-        localState.value = localState.value.copy(isRecording = false, isBusy = true, statusMessage = "Отменяем текущую запись…", isError = false)
+        localState.value = localState.value.copy(
+            isRecording = false,
+            recordingAmplitude = 0f,
+            recordingLevels = RecordingLevelMeter.emptyHistory(),
+            isBusy = true,
+            statusMessage = "Отменяем текущую запись…",
+            isError = false,
+        )
         sessionScope.launch {
             try {
                 withContext(Dispatchers.IO) { recorder.cancel() }
