@@ -38,10 +38,10 @@ verify_apk "$old" 21 0.6.15 published-v0615
 [ "${1:-}" != --verify-baseline ] || exit 0
 
 # Проверяем APK из того же каталога подписи/QA, который затем экспортируется без пересборки.
-cmp "$new" release/catching-0.6.17-release.apk
+cmp "$new" release/catching-0.6.18-release.apk
 grep -Fxq "${GITHUB_SHA:?Нужен source SHA CI}" release/source-head.txt
 (cd release && sha256sum --check SHA256SUMS)
-verify_apk "$new" 23 0.6.17 published-upgrade-candidate
+verify_apk "$new" 24 0.6.18 published-upgrade-candidate
 {
   printf 'candidateSource=%s\n' "$GITHUB_SHA"
   printf 'candidateSha256=%s\n' "$(sha256sum "$new" | cut -d ' ' -f1)"
@@ -69,8 +69,8 @@ adb shell am force-stop "$package"
 # Без промежуточного uninstall/clear или понижения версии.
 adb install -r "$new" | tee "$evidence/published-v0615-replace.txt"
 adb shell dumpsys package "$package" > "$evidence/published-v0615-installed-after.txt"
-grep -Eq '^[[:space:]]*versionCode=23([[:space:]]|$)' "$evidence/published-v0615-installed-after.txt"
-grep -Eq '^[[:space:]]*versionName=0\.6\.17([[:space:]]|$)' "$evidence/published-v0615-installed-after.txt"
+grep -Eq '^[[:space:]]*versionCode=24([[:space:]]|$)' "$evidence/published-v0615-installed-after.txt"
+grep -Eq '^[[:space:]]*versionName=0\.6\.18([[:space:]]|$)' "$evidence/published-v0615-installed-after.txt"
 timeout 120s adb shell am instrument -w -e historicalDuration true -e historicalDrive true -e historicalDriveAccount true \
   -e class ru.bruce.dispatcherinbox.MigrationTest "$runner" | tee "$evidence/published-v0615-verify.txt"
 grep -Fq 'OK (1 test)' "$evidence/published-v0615-verify.txt"

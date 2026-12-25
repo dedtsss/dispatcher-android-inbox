@@ -100,4 +100,88 @@ class RecordingLevelUiTest {
         }
         File(dir, "meter-measurements.txt").writeText(journal.toString())
     }
+
+    @Test fun compactMeterWithinShortSurfaceRespondsAndResets() = runBlocking<Unit> {
+        val instrumentation = InstrumentationRegistry.getInstrumentation()
+        val context = instrumentation.targetContext
+        val container = (context.applicationContext as DispatcherApplication).container
+        container.settingsRepository.setAutoSync(false)
+        container.settingsRepository.setDefaultOpenMode("voice")
+        container.settingsRepository.setAssistantOpenMode("voice")
+        container.settingsRepository.setAutoStartAssistantRecording(false)
+        val device = UiDevice.getInstance(instrumentation)
+        val dir = File(context.getExternalFilesDir(null), "catching-evidence").apply { mkdirs() }
+        val before = container.dao.observeAll().first().map { it.item.id }.toSet()
+        val density = context.resources.displayMetrics.density
+        val intent = Intent(context, LevelMeterTestActivity::class.java).putExtra("compact", true)
+        ActivityScenario.launch<LevelMeterTestActivity>(intent).use { scenario ->
+            lateinit var model: ru.bruce.dispatcherinbox.ui.capture.CaptureViewModel
+            scenario.onActivity { model = it.model }
+            assertTrue(device.wait(Until.hasObject(By.desc("Начать запись").enabled(true)), 10000))
+            fun bounds(): android.graphics.Rect {
+                val node = checkNotNull(device.wait(Until.findObject(By.desc("Уровень микрофона")), 5000))
+                val b = node.visibleBounds
+                assertTrue("Ширина компактного индикатора: $b", b.width() / density in 116f..122f)
+                assertTrue("Высота компактного индикатора: $b", b.height() / density in 22f..26f)
+                assertTrue("Индикатор за пределами короткой панели: $b", b.top >= 0 && b.bottom <= device.displayHeight)
+                return b
+            }
+            val idle = bounds()
+            val closeTop = checkNotNull(device.findObject(By.desc("Закрыть ассистент"))).visibleBounds.top
+            suspend fun phase(raw: Int, label: String): Float {
+                var begin = 0
+                scenario.onActivity { begin = it.measuredPeaks.size; it.testPeak = raw }
+                withTimeout(10000) {
+                    var enough = false
+                    while (!enough) {
+                        scenario.onActivity { enough = it.measuredPeaks.size >= begin + 12 }
+                        if (!enough) delay(20)
+                    }
+                }
+                val state = model.state.value
+                assertTrue(state.isRecording)
+                val b = bounds()
+                assertEquals("Голосовой индикатор сместился", idle, b)
+                assertTrue("Кнопка закрытия сместилась", kotlin.math.abs(closeTop - device.findObject(By.desc("Закрыть ассистент")).visibleBounds.top) <= 4)
+                val image = File(dir, "compact-meter-$label.png")
+                assertTrue(device.takeScreenshot(image))
+                val bitmap = BitmapFactory.decodeFile(image.path)
+                val x = (b.right - b.width() / 32f / 2).toInt()
+                val visible = (b.top until b.bottom).count {
+                    val pixel = bitmap.getPixel(x, it)
+                    Color.red(pixel) > 110 && Color.green(pixel) > 110 && Color.blue(pixel) > 110
+                } / density
+                bitmap.recycle()
+                val expected = if (state.recordingAmplitude == 0f) 0f else maxOf(1f, state.recordingAmplitude * b.height() / density * .92f)
+                assertEquals("Амплитуда на компактной полоске $label", expected, visible, 2.5f)
+                return visible
+            }
+            device.findObject(By.desc("Начать запись")).click()
+            assertTrue(device.wait(Until.hasObject(By.desc("Остановить и сохранить")), 5000))
+            assertTrue("Искусственная тишина не дала ноль", phase(0, "silence") <= 1f)
+            val low = phase(256, "low")
+            val loud = phase(16000, "loud")
+            assertTrue("Тихий уровень не виден", low >= 2f)
+            assertTrue("Громкий уровень не отличается", loud > low + 4f)
+            scenario.onActivity { it.model.cancelRecording(); it.testPeak = 0 }
+            val canceled = withTimeout(10000) { model.state.first { !it.isRecording && !it.isBusy } }
+            assertEquals(0f, canceled.recordingAmplitude, 0f)
+            assertTrue(canceled.recordingLevels.all { it == 0f })
+            assertEquals(before, container.dao.observeAll().first().map { it.item.id }.toSet())
+            assertTrue(device.wait(Until.hasObject(By.desc("Начать запись").enabled(true)), 10000))
+            assertEquals(idle, bounds())
+            device.findObject(By.desc("Начать запись")).click()
+            assertTrue(device.wait(Until.hasObject(By.desc("Остановить и сохранить")), 5000))
+            assertTrue(phase(0, "restart") <= 1f)
+            assertTrue(model.state.value.recordingLevels.all { it == 0f })
+            phase(2048, "restart-mid")
+            device.findObject(By.desc("Остановить и сохранить")).click()
+            val saved = withTimeout(10000) {
+                container.dao.observeAll().first { rows -> rows.any { it.item.id !in before } }.single { it.item.id !in before }
+            }
+            assertEquals("queued", saved.item.status)
+            assertTrue(File(saved.attachments.single().localPath).length() > 0)
+        }
+    }
+
 }

@@ -39,6 +39,17 @@ class UpdateValidationTest {
         rejects { UpdateValidation.requireValid(manifest.copy(versionCode = 7), hash, installed, candidate.copy(versionCode = 7)) }
         rejects { UpdateValidation.requireValid(manifest, hash, installed, candidate.copy(versionCode = 10)) }
     }
+    @Test fun code24UpdatesCode23ButCode21And23AreRejected() {
+        val installed23 = installed.copy(versionCode = 23)
+        val manifest24 = manifest.copy(versionCode = 24, versionName = "0.6.18")
+        val candidate24 = candidate.copy(versionCode = 24)
+        UpdateValidation.requireValid(manifest24, hash, installed23, candidate24)
+        for (old in listOf(21L, 23L)) {
+            rejects { UpdateValidation.requireValid(manifest24.copy(versionCode = old), hash, installed23, candidate24.copy(versionCode = old)) }
+        }
+        rejects { UpdateValidation.requireValid(manifest24, hash, installed23, candidate24.copy(signerSha256 = setOf(hash))) }
+    }
+
     @Test fun mapsAllDownloadStatusesIncludingMissingAndUnknown() {
         assertEquals(UpdateStatus.DOWNLOADING, downloadStatus(1))
         assertEquals(UpdateStatus.DOWNLOADING, downloadStatus(2))

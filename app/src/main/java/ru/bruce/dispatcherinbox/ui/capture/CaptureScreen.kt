@@ -468,7 +468,7 @@ private fun VoiceControl(state: CaptureUiState, compact: Boolean, canRecordAgain
         Text(if (state.isRecording) "%02d:%02d".format(state.recordingSeconds / 60, state.recordingSeconds % 60) else "Голос",
             style = MaterialTheme.typography.titleMedium)
         RecordingLevelIndicator(state.measuredAtMs, amplitude, state.isRecording, primary,
-            Modifier.fillMaxWidth(0.94f).height(60.dp), barWidth = 3.dp)
+            Modifier.width(120.dp).height(24.dp), barWidth = 2.dp)
 
     }
 }
